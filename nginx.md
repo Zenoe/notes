@@ -1,6 +1,5 @@
 ## video server
-To serve videos from a specific directory using Nginx, you'll want to create a separate configuration file within the `/etc/nginx/sites-available/` directory and then create a symbolic link to it in the `/etc/nginx/sites-enabled/` directory. Here's how you can do it:
-
+To serve videos from a specific directory using Nginx, you'll want to create a separate configuration file within the `/etc/nginx/sites-available/` directory and then create a symbolic link to it in the `/etc/nginx/sites-enabled/` directory
 1. **Create a New Configuration File:**
    ```bash
    vi /etc/nginx/sites-available/zenoe_video

@@ -183,14 +183,15 @@ Threads can wait on a condition variable (cv.wait())
 
 Other threads can notify waiting threads when the condition might have changed (cv.notify_one() or cv.notify_all())
 
-*** lock_guard
+*** lock_guard (use std::scoped_lock in c++17)
 Used to avoid busy waiting (constantly checking a condition in a loop)
-std::lock_guard is a simple RAII (Resource Acquisition Is Initialization) wrapper for a mutex:
 
 *** std::unique_lock is similar to lock_guard but more flexible:
 Can be locked/unlocked multiple times
 Can be moved (transfer ownership)
 Required for use with condition variables (cv.wait() needs to be able to unlock/lock)
+
+*** std::scoped_lock support multiple mutexes and Deadlock Avoidance, superior version of lock_guard
 
 ** Spurious Wakeups
 wake up some thread by OS even they are waiting for some condition variable

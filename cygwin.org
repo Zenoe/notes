@@ -38,6 +38,11 @@ Point your mouse to the X icon in the status bar, and find out what port it runs
 add to ~/.minttyrc
 CursorType=block
 * ssh
+修改了microsoft 密码后要重启才能在另外一台ssh登录过来
+
+port:
+ssh-host-config -p 2222
+
 run cygwin as administrator
 uninstall if any old sshd
 delete LOCAL_MACHINE\SYSTEM\ControlSet001\services\sshd

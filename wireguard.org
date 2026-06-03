@@ -1,3 +1,13 @@
+sslvpn从vnic读取报文后封装
+属性,           内层报文 (原始 Payload),        外层报文 (封装后)
+源地址,           虚拟网卡 IP (如 10.8.0.6),        真实物理 IP (如 192.168.1.5)
+目的地址,           你想访问的目标 (如 172.16.0.1),        VPN 服务器公网 IP (如 203.0.113.1)
+作用范围,           公司/校园内部私有网络,        广域网 (Internet)
+
+potential issues of sslvpn
+Routing loops   VPN server IP not excluded from tunnel routes
+MTU mismatch    Virtual NIC MTU must be smaller to account for SSL overhead
+DNS leaks       DNS queries slipping out via physical NIC despite tunnel being up
 * dumpbin
 dumpbin /exports .\wireguard.dll
          WireGuardCloseAdapter
@@ -131,3 +141,10 @@ If you use HTTPS to deliver the config, ensure:
 Mutual Authentication: Only authorized users can access the URL.
 
 TLS Security: Use strong encryption so the private key (if included in the generated download) isn't intercepted.
+
+* AllowedIPs = 10.0.0.0/8, ::/0
+这里的 ::/0 等价于“所有 IPv6 流量都走 VPN”。
+
+AllowedIPs = 10.0.0.0/8
+IPv4 只有 10/8 走隧道
+IPv6 完全不被 WireGuard 接管（仍然走系统默认路由或本地 ISP）

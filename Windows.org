@@ -1,24 +1,78 @@
-* windows open proxy setting panel: ms-settings:network-proxy
+* server silo
+The first element that defines a server silo is the existence of a custom object manager root directory object
+Object Manager（对象管理器）：Windows 内核负责管理所有内核对象（进程、线程、文件、注册表键、事件等）的组件。所有对象都存在于一个命名空间层次结构中，根为 \。
+
+根目录对象：正常情况下，所有对象都在全局根目录 \ 下。但 Windows 支持创建私有命名空间。
+
+创建隔离单元（Silo）：当为某个 Silo 创建一个自定义的对象管理器根目录对象时，意味着：
+
+该 Silo 内的进程在创建对象（如 \Device\、\BaseNamedObjects\）时，实际是在这个私有根目录下操作。
+
+这实现了对象命名空间的隔离：Silo A 中的 \MyObject 和 Silo B 中的 \MyObject 是两个完全不同的对象，互不可见，不会冲突。
+* ETW
+ Windows 内置的高效内核级追踪框架，不仅支持实时监控进程创建，还能捕获包括网络、文件、注册表等在内的海量系统活动，是 EDR、杀毒软件等安全产品的核心数据来源。相比传统 EventLog，ETW 提供更丰富的数据、更低的资源消耗，并能获取如进程注入等更底层的安全事件
+
+ ETW 提供者（Provider）
+ 为什么可以用 ETW 监控进程创建？ 正是因为存在一个名为 Microsoft-Windows-Kernel-Process 的提供者，它专门负责在内核态实时广播进程的创建和销毁事件
+ 概念	现实类比	ETW 中的对应
+Provider	电视台（如 “CCTV-5”）	Microsoft-Windows-Kernel-Process
+GUID	电视台的频率或频道号	{22fb2cd6-0e7b-422b-a0c7-2fad1fd0e716}
+Event	一档具体的节目（如 “体坛快讯”）	进程启动事件、进程结束事件
+Event Body	节目内容（谁、什么时间、得了多少分）	进程 ID、进程名、父进程 ID、命令行
+Consumer	你的电视机	你的 ETW 监控程序（如 Logman、PerfView、自定义代码）
+
+* win10 部署:
+1. powershell7, zoxide 安装
+* zoxide 安装
+- powershell: winget install ajeetdsouza.zoxide
+- 创建一个新的配置文件：
+  New-Item -Path $PROFILE -ItemType File -Force
+- 将 zoxide 的初始化代码自动添加到你的 PowerShell 配置文件中：
+  Add-Content -Path $PROFILE -Value 'Invoke-Expression (& { (zoxide init powershell | Out-String) })'
+
+- 修改 powershell 执行策略 (管理员打开)
+  Set-ExecutionPolicy RemoteSigned -Scope CurrentUser
+- restart powershell
+
+* powershell
+win10 要安装 powershell7, powershell5 用 PSReadLine 有redraw/jitter 问题
+安装命令： winget install --id Microsoft.PowerShell --source winget
+
+$PSVersionTable.PSVersion --> show version
+
+notepad $PROFILE, input:
+    Set-PSReadLineKeyHandler -Chord Ctrl+u -Function BackwardDeleteLine
+    Set-PSReadLineKeyHandler -Chord Ctrl+k -Function ForwardDeleteLine
+    Set-PSReadLineKeyHandler -Chord Ctrl+a -Function BeginningOfLine
+    Set-PSReadLineKeyHandler -Chord Ctrl+e -Function EndOfLine
+    Invoke-Expression (& { (zoxide init powershell | Out-String) })
+
+如果不存在$PROFILE, run:
+    New-Item -ItemType Directory -Force -Path (Split-Path $PROFILE)
+    New-Item -ItemType File -Force -Path $PROFILE
+
+** PSReadLine
+Get-Module PSReadLine -ListAvailable
+* ms-settings:network-proxy
+* job
+Job Objects        → resource limits, lifecycle, UI restrictions
+AppContainers      → capability-based security (UWP apps)
+Restricted Tokens  → privilege/SID stripping
+Silos              → full namespace isolation (Windows Containers)
+
+ Win32k lockdown
 * 查看端口状态
 C:\>netstat -ano
   协议    本地地址                     外部地址               状态                   PID
   TCP    127.0.0.1:1434         0.0.0.0:0              LISTENING       3236
-  TCP    127.0.0.1:5679         0.0.0.0:0              LISTENING       4168
-  TCP    127.0.0.1:7438         0.0.0.0:0              LISTENING       4168
-  TCP    127.0.0.1:8015         0.0.0.0:0              LISTENING       1456
   TCP    192.168.3.230:139      0.0.0.0:0              LISTENING       4
   TCP    192.168.3.230:1957     220.181.31.225:443     ESTABLISHED     3068
-  TCP    192.168.3.230:2020     183.62.96.189:1522     ESTABLISHED     1456
-  TCP    192.168.3.230:2927     117.79.91.18:80        ESTABLISHED     4732
-  TCP    192.168.3.230:2929     117.79.91.18:80        ESTABLISHED     4732
-  TCP    192.168.3.230:2930     117.79.91.18:80        ESTABLISHED     4732
-  TCP    192.168.3.230:2931     117.79.91.18:80        ESTABLISHED     4732
- 
+
 2.查看指定端口的占用情况
 C:\>netstat -aon|findstr "9050"
   协议    本地地址                     外部地址               状态                   PID
   TCP    127.0.0.1:9050         0.0.0.0:0              LISTENING       2016
-P: 看到了吗，端口被进程号为2016的进程占用，继续执行下面命令： （也可以去任务管理器中查看pid对应的进程）
+
 3.查看PID对应的进程
 C:\>tasklist|findstr "2016"
  映像名称                       PID 会话名              会话#       内存使用
@@ -29,47 +83,395 @@ C:\>tasklist|findstr "2016"
 C:\>taskkill /f /t /im tor.exe
 * 默认环境变量
 %appdata%
-win7 系统默认环境变量。可以直接在explorer中输入,=C:\Users\ab\AppData\Roaming
-win7 Rime的配置文件在%appdata%\rime
-winxp equals C:\Documents and Settings\xwrj\Application Data
-PUBLIC=C:\\Users\\Public 
-HOMEPATH=\\Users\\用户名  （ xp = C:\Documents and Settings\xwrj）
+HOMEPATH
 * 删除可添加的输入法列表
 HKEY_LOCAL_MACHINE\SYSTEM\ControlSet001\Control\Keyboard Layouts\E0230804
 HKEY_LOCAL_MACHINE\SYSTEM\ControlSet002\Control\Keyboard Layouts\E0230804
-* Wireshark
-** Wireshark 保存Filter的删除方法
-C:\Users\ 用户名 \AppData\Roaming\Wireshark文件夹下有一个preferences文件,
-打开文件搜搜  ####### Filter Expressions ######## ,你就会看到所有保存的Filter,三行一组,自行删除就可以啦
-* 右键菜单
-** HKEY_CLASSES_ROOT\*\shell\cmd\command
-那么直接在cmd项上面右击删除即可。
+* ADS Windows files can contain multiple named data streams, not just the main file contents.
+On NTFS, a file is not modeled as:
+        filename -> bytes
+but more like:
+        filename -> collection of named streams
 
-** 文件夹的右键
-HKEY_CLASSES_ROOT\Directory\shell
-看这项下面有没有关于cmd命令的指令。同样的方法删除。
+Example:
+filename
+ ├── unnamed stream ($DATA)       -> actual file bytes
+ ├── Zone.Identifier              -> security metadata
+ └── thumbnail                    -> optional hidden data
 
-** 指定文件右键
-HKEY_CLASSES_ROOT项下面
-如果你是asp文件上面有。那以就在此项下找HKEY_CLASSES_ROOT\aspfile
-如果是txt文件，那么就找HKEY_CLASSES_ROOT\txtfile
+The normal file content you open in editors, unzip tools, media players, etc. is:
 
-** HKEY_CLASSESS_ROOT\Folder\shell
+:$DATA
 
-** xp快捷方式右键文件位置
-Windows Registry Editor Version 5.00
+the default stream.
 
-[HKEY_CLASSES_ROOT\Directory\shell\Open File Location]
-@="&Open File Location"
+showing the NTFS Alternate Data Streams (ADS) attached to the file
+Get-Item .\VsVim.vsix -Stream *
 
-[HKEY_CLASSES_ROOT\Directory\shell\Open File Location\command]
-@="\"explorer.exe\" /select,\"%1\""
+PSPath        : Microsoft.PowerShell.Core\FileSystem::C:\Users\2004l\Downloads\VsVim.vsix::$DATA
+PSParentPath  : Microsoft.PowerShell.Core\FileSystem::C:\Users\2004l\Downloads
+PSChildName   : VsVim.vsix::$DATA
+PSDrive       : C
+PSProvider    : Microsoft.PowerShell.Core\FileSystem
+PSIsContainer : False
+FileName      : C:\Users\2004l\Downloads\VsVim.vsix
+Stream        : :$DATA
+Length        : 1608733
 
-[HKEY_CLASSES_ROOT\*\shell]
+PSPath        : Microsoft.PowerShell.Core\FileSystem::C:\Users\2004l\Downloads\VsVim.vsix:Zone.Identifier
+PSParentPath  : Microsoft.PowerShell.Core\FileSystem::C:\Users\2004l\Downloads
+PSChildName   : VsVim.vsix:Zone.Identifier
+PSDrive       : C
+PSProvider    : Microsoft.PowerShell.Core\FileSystem
+PSIsContainer : False
+FileName      : C:\Users\2004l\Downloads\VsVim.vsix
+Stream        : Zone.Identifier
+Length        : 153
 
-[HKEY_CLASSES_ROOT\*\shell\Open File Location]
-@="&Open File Location"
 
-[HKEY_CLASSES_ROOT\*\shell\Open File Location\command]
-@="\"explorer.exe\" /select,\"%1\""
 
+ZoneId=3 表示文件来自internet
+PS C:\Users\2004l\Downloads> Get-Content .\VsVim.vsix -Stream Zone.Identifier
+[ZoneTransfer]
+ZoneId=3
+HostUrl=https://jaredparmsft.gallerycdn.vsassets.io/extensions/jaredparmsft/vsvim2022preview/2.10.0.6/1667494131532/VsVim.vsix
+
+ADS only exist on NTFS.
+
+If you copy the file to:
+
+FAT32
+exFAT
+many cloud storage systems
+ZIP archives
+
+the alternate streams are usually lost.
+* route table
+** NetLuid
+Get-NetAdapter | Get-Member | Select-Object Name | findstr -i luid
+NetLuid
+NetLuidIndex
+
+Get-NetAdapter | Select-Object Name, ifIndex, NetLuid, Status
+
+Name              ifIndex           NetLuid Status
+----              -------           ------- ------
+client2allow101bd      14 14918723521478656 Up
+Ethernet0              10  1689399632855040 Not Present
+本地连接* 1             6  1689399616077824 Up
+* windows internals
+** shudown level Higher level values shut down later (closer to the end)
+highest level 0x400 – 0x4FF	Reserved for the most critical processes (e.g., winlogon, csrss)
+** Shim
+Windows 操作系统中的一个关键技术，主要用于应用程序兼容性
+** elevation shims
+Elevation Shim：用于权限提升
+** protected process
+- Protected Process (PP)：Windows Vista 开始引入，初衷是保护有版权的媒体内容（DRM），防止在播放如蓝光电影时被非法录制。
+- Protected Process Light (PPL)
+强制签名：一个进程要获得 PPL 或 PP 保护，其可执行文件必须使用特定的数字证书进行签名。这相当于给进程一张“护身符”。
+限制访问：当一个非受保护进程（如普通软件）尝试通过 OpenProcess 等API获取受保护进程的句柄时，系统会严格过滤掉敏感权限。这意味着即使你是管理员，也无法轻易对一个受 PPL 保护的 LSASS 进程执行内存读写、代码注入或强制终止等操作。
+
+** hardware’s translation look-aside buffer (TLB)
+TLB 是 CPU 内部的一个“通讯录”小本本，用来快速记录“虚拟地址”对应哪个“物理地址”，避免每次都要去查厚厚的“大辞典”（内存页表）。
+
+容量极小：这小本本只有巴掌大，通常只能存 几十个 条目（比如 32、64、128 个）。因为它要做得极快，所以做不大。
+
+错页惩罚：如果要查的地址不在小本本上（这叫 TLB Miss），你就得回去翻那本厚厚的大辞典（查内存页表）。这个过程叫 Page Walk，非常慢，会让 CPU 停下来等。
+
+*** 切换进程时：
+老式 CPU / 无 ASID	完全失效，里面存的都是旧进程的垃圾数据
+现代 CPU (有 ASID)	逻辑上失效 (因为标签不匹配)，但物理上还存着。
+内核全局映射	依然有效
+** I/O space requests (calls by device drivers to MmMapIoSpace)
+MmMapIoSpace 是 Windows 内核提供的一个“通行证办理处”。设备驱动通过它申请一张虚拟地址通行证，让 CPU 能够直接访问物理硬件（比如网卡、显卡）的寄存器或内存，而不是访问普通的 RAM。
+
+** Windows 允许程序把代码、私有数据、乃至可以换页的内存都放在超大块（2MB/1GB） 里，这样 CPU 的地址翻译“小本本”（TLB）就能装下更多内容，让程序跑得更快——但代价是浪费一点内存
+** VAD
+ Virtual Address Descriptors VAD，虚拟地址描述符是内存管理器在每个进程中维护的一棵 平衡二叉搜索树（AVL 树），每个节点描述一段 连续且状态相同 的虚拟地址范围，包括这段地址是空闲、保留还是提交，以及保护属性等。
+
+** secion object
+A **Section Object** (internally called `SECTION` in the kernel, exposed as a "file mapping" in Win32) is a kernel object that represents a **region of memory that can be shared between one or more processes, or between a process and a file on disk**.
+
+It is the fundamental building block for:
+- Shared memory between processes
+- Memory-mapped files
+- Loading executable images (EXEs and DLLs)
+- The pagefile backing mechanism
+
+The Win32 API calls them "file mapping objects" — but internally the NT kernel calls them sections, and that name is more accurate.
+
+---
+
+## The Core Idea
+
+Normally each process has its own completely private virtual address space. A section object punches a hole through that isolation — it lets two (or more) processes map **different virtual addresses** that all resolve to the **same physical pages**. The kernel achieves this by pointing the Page Table Entries (PTEs) in each process at the same physical page frame numbers (PFNs).
+
+---
+
+## Two flavours: Anonymous vs File-backed
+
+**Anonymous section** — backed by the pagefile. Created without a file handle. Used for pure shared memory between processes.
+
+**File-backed section** — backed by an actual file on disk. The physical pages are loaded from (and written back to) a real file. This is how DLLs and EXEs are loaded, and how memory-mapped I/O works.
+
+---
+
+## Code Examples
+
+### 1 — Shared memory between two processes (Win32 API)
+
+**Producer process** — creates the section and writes data:
+
+```c
+#include <windows.h>
+#include <stdio.h>
+
+int main() {
+    // CreateFileMapping with INVALID_HANDLE_VALUE = anonymous section
+    // (backed by the pagefile, not a real file)
+    HANDLE hSection = CreateFileMappingA(
+        INVALID_HANDLE_VALUE,   // pagefile-backed (anonymous)
+        NULL,                   // default security
+        PAGE_READWRITE,         // protection
+        0,                      // size high DWORD
+        4096,                   // size low DWORD  (one page)
+        "Global\\MySharedMem"   // name (Global\ = accessible across sessions)
+    );
+
+    if (!hSection) {
+        printf("CreateFileMapping failed: %lu\n", GetLastError());
+        return 1;
+    }
+
+    // MapViewOfFile maps the section into THIS process's virtual address space
+    // The kernel creates a VAD entry and sets up the PTE chain
+    void* pView = MapViewOfFile(
+        hSection,
+        FILE_MAP_WRITE,   // access
+        0, 0,             // file offset (high, low)
+        4096              // bytes to map
+    );
+
+    sprintf((char*)pView, "Hello from producer! PID=%lu", GetCurrentProcessId());
+    printf("Written. Press Enter to exit...\n");
+    getchar();
+
+    UnmapViewOfFile(pView);   // removes the VAD, PTEs cleared
+    CloseHandle(hSection);    // decrements section refcount
+    return 0;
+}
+```
+
+**Consumer process** — opens the same section by name and reads it:
+
+```c
+#include <windows.h>
+#include <stdio.h>
+
+int main() {
+    // OpenFileMapping just opens an EXISTING section by name
+    // No new physical pages are allocated
+    HANDLE hSection = OpenFileMappingA(
+        FILE_MAP_READ,          // access
+        FALSE,                  // don't inherit
+        "Global\\MySharedMem"  // same name as producer
+    );
+
+    if (!hSection) {
+        printf("OpenFileMapping failed: %lu\n", GetLastError());
+        return 1;
+    }
+
+    void* pView = MapViewOfFile(hSection, FILE_MAP_READ, 0, 0, 4096);
+
+    // Different virtual address than the producer, but SAME physical pages!
+    printf("Read from shared memory: %s\n", (char*)pView);
+    printf("Our view address: %p\n", pView);
+
+    UnmapViewOfFile(pView);
+    CloseHandle(hSection);
+    return 0;
+}
+```
+
+Key point: the producer might see the buffer at `0x00210000` and the consumer at `0x00450000` — completely different virtual addresses — but they're the same physical RAM.
+
+---
+
+### 2 — Memory-mapped file I/O (reading a file as memory)
+
+```c
+#include <windows.h>
+#include <stdio.h>
+
+int main(int argc, char* argv[]) {
+    // Open the file normally first
+    HANDLE hFile = CreateFileA(
+        "C:\\data\\bigfile.bin",
+        GENERIC_READ,
+        FILE_SHARE_READ,
+        NULL,
+        OPEN_EXISTING,
+        FILE_ATTRIBUTE_NORMAL,
+        NULL
+    );
+
+    // Create a file-backed section.
+    // The section does NOT read the file immediately — pages are demand-faulted.
+    HANDLE hSection = CreateFileMappingA(
+        hFile,           // <-- real file handle (not INVALID_HANDLE_VALUE)
+        NULL,
+        PAGE_READONLY,
+        0, 0,            // 0,0 means "map the entire file"
+        NULL             // unnamed — we don't need cross-process sharing here
+    );
+
+    // Map a 1 MB window starting at file offset 0x100000 (must be 64KB aligned)
+    LARGE_INTEGER offset;
+    offset.QuadPart = 0x100000;
+
+    BYTE* pView = (BYTE*)MapViewOfFile(
+        hSection,
+        FILE_MAP_READ,
+        offset.HighPart,   // offset high
+        offset.LowPart,    // offset low
+        1024 * 1024        // 1 MB window
+    );
+
+    // Now read the file like normal memory — no ReadFile calls needed
+    // Page faults bring in 4KB chunks from disk on demand
+    printf("Byte at offset 0x100000: 0x%02X\n", pView[0]);
+    printf("Byte at offset 0x100001: 0x%02X\n", pView[1]);
+
+    // Flush any dirty pages back to disk (for writable mappings)
+    // FlushViewOfFile(pView, 1024 * 1024);
+
+    UnmapViewOfFile(pView);
+    CloseHandle(hSection);
+    CloseHandle(hFile);
+    return 0;
+}
+```
+
+This is exactly how the Windows image loader maps EXEs and DLLs — it creates a file-backed section over the `.exe` file, then maps it into the process. Code pages are demand-faulted in as the CPU executes them.
+
+---
+
+### 3 — Native API (NtCreateSection) — what the kernel really does
+
+Win32's `CreateFileMapping` is a thin wrapper. Under the hood the kernel call is `NtCreateSection`:
+
+```c
+#include <windows.h>
+#include <winternl.h>
+
+// These aren't in the normal SDK headers — declare them manually
+typedef NTSTATUS (NTAPI *pNtCreateSection)(
+    PHANDLE            SectionHandle,
+    ACCESS_MASK        DesiredAccess,
+    POBJECT_ATTRIBUTES ObjectAttributes,
+    PLARGE_INTEGER     MaximumSize,
+    ULONG              SectionPageProtection,
+    ULONG              AllocationAttributes,
+    HANDLE             FileHandle
+);
+
+typedef NTSTATUS (NTAPI *pNtMapViewOfSection)(
+    HANDLE          SectionHandle,
+    HANDLE          ProcessHandle,
+    PVOID*          BaseAddress,
+    ULONG_PTR       ZeroBits,
+    SIZE_T          CommitSize,
+    PLARGE_INTEGER  SectionOffset,
+    PSIZE_T         ViewSize,
+    DWORD           InheritDisposition,
+    ULONG           AllocationType,
+    ULONG           Win32Protect
+);
+
+int main() {
+    HMODULE ntdll = GetModuleHandleA("ntdll.dll");
+    auto NtCreateSection   = (pNtCreateSection)  GetProcAddress(ntdll, "NtCreateSection");
+    auto NtMapViewOfSection= (pNtMapViewOfSection)GetProcAddress(ntdll, "NtMapViewOfSection");
+
+    HANDLE hSection = NULL;
+    LARGE_INTEGER size;
+    size.QuadPart = 4096;
+
+    // SEC_COMMIT means pages are committed immediately (not just reserved)
+    NTSTATUS status = NtCreateSection(
+        &hSection,
+        SECTION_ALL_ACCESS,
+        NULL,               // no object attributes (unnamed)
+        &size,
+        PAGE_READWRITE,
+        SEC_COMMIT,         // pagefile-backed, committed
+        NULL                // no file handle = anonymous
+    );
+
+    printf("NtCreateSection status: 0x%08X\n", status);
+
+    // Map into the CURRENT process
+    PVOID base = NULL;
+    SIZE_T viewSize = 0;  // 0 = map entire section
+
+    status = NtMapViewOfSection(
+        hSection,
+        GetCurrentProcess(),
+        &base,              // kernel picks the address
+        0,                  // ZeroBits (address constraints)
+        0,                  // CommitSize
+        NULL,               // SectionOffset
+        &viewSize,
+        2,                  // ViewUnmap (child processes don't inherit)
+        0,
+        PAGE_READWRITE
+    );
+
+    printf("Mapped at: %p  size: %zu\n", base, viewSize);
+
+    // Use it like normal memory
+    *(DWORD*)base = 0xDEADBEEF;
+    printf("Value: 0x%08X\n", *(DWORD*)base);
+
+    // Cleanup
+    // NtUnmapViewOfSection(GetCurrentProcess(), base);
+    CloseHandle(hSection);
+    return 0;
+}
+```
+
+---
+
+## What happens inside the kernel when you call `MapViewOfFile`
+
+1. The kernel validates your handle has the right access mask on the section object.
+2. It creates a **VAD (Virtual Address Descriptor)** node in the process's VAD tree. The VAD describes the range of virtual addresses and points to the section object.
+3. The PTEs for that VA range are initially marked **not-present** (demand-zero or demand-fault).
+4. The first time your code touches any page in the view, a **page fault** fires.
+5. The Memory Manager's fault handler walks the VAD tree, finds the section, and either:
+   - Reads the page from disk (file-backed sections, or paged-out pages)
+   - Allocates a zero page (anonymous sections, first access)
+   - Finds the page already in the **standby list** or **working set** of another process and shares it (DLL code sharing)
+6. The PTE is updated with the physical PFN and marked present.
+7. The faulting instruction is re-executed transparently.
+
+---
+
+## Why DLLs use sections (and why it matters for performance)
+
+When `kernel32.dll` is loaded into your process, the kernel:
+1. Creates a file-backed section over `C:\Windows\System32\kernel32.dll`
+2. Maps the `.text` (code) section as **read-only + execute**
+3. Maps the `.data` section as **copy-on-write** (`PAGE_WRITECOPY`)
+
+Every process running on the machine that uses `kernel32.dll` **shares the same physical pages** for the code. If 200 processes load `kernel32.dll`, there's still only one copy of the code in RAM. The copy-on-write flag means if a process modifies a data page, the kernel silently forks it a private copy — other processes are unaffected.
+
+This is also why ASLR for DLLs works the way it does: the **section** is created once per boot with a random base, and every process that maps it gets the same randomized address — they still share pages.
+
+---
+
+## Quick mental model
+
+Think of a section object as a **contract** describing a region of memory (its size, protection, backing store). A `MapViewOfFile` call says "give my process a window onto that contract." Multiple windows from different processes can all look at the same underlying pages simultaneously — the kernel keeps them coherent through the PTE/PFN machinery.

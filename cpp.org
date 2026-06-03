@@ -631,10 +631,10 @@ append_data(std::move(mydata)); // move
 
 ** string param
 | Function Arg            | Called with     | Copies made before stored                                  |
-| const std::wstring&     | lvalue (text)   | 1 (push_back copy for stack)                               |
-| const std::wstring&     | rvalue (L"abc") | 1 (temp created by compiler, then copied for stack)        |
-| std::wstring (by value) | lvalue          | 2 (copy for call, copy for storage) unless compiler elides |
-| std::wstring (by value) | rvalue          | 1 (move into arg, move/copy for storage)                   |
+| const std::wstring&     | lvalue (text)   | 0                                |
+| const std::wstring&     | rvalue (L"abc") | 0 (const& binds to it)        |
+| std::wstring (by value) | lvalue          | 1 (copy into parameter, then move into storage if std::move used) |
+| std::wstring (by value) | rvalue          | 0 or 1 (move into param, move into storage)              |
 #+begin_src cpp
 
 // define arg as const & or string_view is ok, avoiding copying on function call

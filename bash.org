@@ -186,6 +186,7 @@ a zone which accepts all traffic already exists, and it is named trusted. By def
 firewall-cmd --zone=trusted --list-sources
 firewall-cmd --zone=trusted --remove-source=10.104.30.88 --permanent
 firewall-cmd --zone=trusted --add-source=172.28.36.0/24 --permanent
+firewall-cmd --zone=trusted --add-source=192.168.1.0/24 --permanent
 
 
 firewall-cmd --zone=trusted --add-source=10.110.185.50 --permanent

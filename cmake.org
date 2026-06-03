@@ -10,14 +10,14 @@ target_link_libraries(MiniSandbox PRIVATE
 * preset
 CMakePresets.json = 项目配置（提交到 Git）
 CMakeUserPresets.json = 个人配置（不提交）
-
+add 3rd library in preset
 {
   "configurePresets": [
     {
       "name": "msvc-qt-debug",
       "generator": "Visual Studio 17 2022",
       "cacheVariables": {
-        "CMAKE_PREFIX_PATH": "C:/Qt/6.10.0/msvc2022_64"
+        "CMAKE_PREFIX_PATH": "C:/Qt/6.10.0/msvc2022_64;C:/Libs/opencv/build;"
       }
     }
   ]
@@ -46,6 +46,25 @@ cmake -B build -S . -DCMAKE_PREFIX_PATH=...
     }
   ]
 }
+** example with vcpkg
+{
+  "configurePresets": [
+    {
+      "name": "x64-Debug",
+      "cacheVariables": {
+        "CMAKE_TOOLCHAIN_FILE": "C:/vcpkg/scripts/buildsystems/vcpkg.cmake",
+        "VCPKG_TARGET_TRIPLET": "x64-windows",
+        "CMAKE_PREFIX_PATH": "C:/Qt/6.10.0/msvc2022_64"     // still needed for Qt
+      }
+    }
+  ]
+}
+then in CMakeLists.txt we can do:
+find_package(Qt6 REQUIRED COMPONENTS Core Widgets)
+find_package(OpenCV REQUIRED)
+find_package(fmt CONFIG REQUIRED)
+# etc.
+
 * Configure preset and build preset
 如果项目只需要一两种固定的构建方式（比如总是构建所有目标，且配置类型已经由 Configure Preset 确定），
 Build Preset 可以省略。
