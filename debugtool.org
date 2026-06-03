@@ -1,0 +1,84 @@
+* debugview
+** 字体太小
+修改 DebugView 的 DPI 缩放设置（最快）
+找到 Dbgview.exe 文件所在位置。
+
+右键点击 Dbgview.exe，选择 属性。
+
+切换到 兼容性 选项卡。
+
+点击 更改高 DPI 设置 按钮。
+
+在弹出的窗口中，勾选 替代高 DPI 缩放行为。
+
+在下拉菜单中，选择 系统（增强） 或 系统。
+
+点击确定保存，然后重新打开 DebugView。
+
+设置完成后，字体应该会恢复正常大小。
+
+
+** 打开debugview 没反应，但是用管理员打开，会导入大量的日志:retrieving debug output from crash dump
+C:\Windows\MEMORY.DMP 或其他 .dmp 文件导致它反复进入 crash dump 处理流程
+
+* windbg
+** kernel debug on remote
+on remote host: bcdedit /dbgsettings net hostip:192.168.1.110 port:50000 key:1.2.3.4  reboot
+在主机上以管理员身份打开 WinDbg Preview，按 Ctrl + K 选择 NET 选项卡。
+输入你刚刚在虚拟机中设置的 port 和 key，即可开始调试
+
+*** 连接成功后可以
+Ctrl+Break or use Debug > Break so WinDbg stops the target and gives you a kernel prompt, then run commands like lm, !analyze -v, or !process 0 1 depending on what you want to inspect.
+
+Verify the session with commands such as vertarget, version, or lm.
+
+Inspect state with !process, !thread, !vm, or !analyze -v if you are troubleshooting a crash or hang.
+
+break 会中断remote host, windbg go 之后继续启动
+
+
+*** 动态配置符号文件（Symbols）与源码
+为了能看到你的源码和函数名，必须正确配置符号：
+
+设置微软公有符号（用于解析系统内核和 FltMgr 结构）：
+在 WinDbg 的 Command 窗口输入：
+.sympath+ srv*https://msdl.microsoft.com/download/symbols
+
+添加你的 Minifilter 符号路径：
+将你编译生成的 .pdb 文件所在的文件夹路径加入符号路径（假设在 D 盘）：
+.sympath+ D:\YourProject\x64\Debug
+
+设置源码路径（可选，方便源码级调试）：
+.srcpath D:\YourProject\YourMinifilterSource
+
+强制刷新符号：
+.reload
+
+*** 部署并加载 Minifilter 驱动
+在 WinDbg 中输入 g 并回车（或按 F5），让虚拟机恢复运行。
+
+将编译好的 .sys 文件和 .inf 文件拷贝到虚拟机中。
+
+安装驱动： 在虚拟机中右键点击 .inf 文件 -> 安装（Install）。
+
+*** 设置断点：
+在加载驱动前，先在物理机的 WinDbg 中按下 Break 暂停虚拟机，设置你的入口函数断点（假设你的驱动名叫 MyMinifilter）：
+
+bp MyMinifilter!DriverEntry
+然后输入 g 继续运行。
+
+加载驱动：
+在虚拟机中打开管理员权限的 CMD，输入：
+net start MyMinifilter
+或者使用 Minifilter 专用的加载命令：
+fltmc load MyMinifilter
+此时，WinDbg 应该会精准命中 DriverEntry 断点
+
+*** Minifilter 常用调试指令
+查看当前系统中注册的所有 Minifilter 驱动：
+!fltkd.filters
+查看特定驱动的实例和绑定卷：
+!fltkd.instances MyMinifilter
+查看当前的 FltMgr 对象（如 Callback Data）：
+如果你在 Pre-Operation 或 Post-Operation 回调中设置了断点，可以使用：
+!fltkd.cbd <CallbackDatap地址>

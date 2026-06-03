@@ -1,0 +1,15 @@
+tcpdump -i any port 8000 -n
+tcpdump icmp
+
+* wireshark
+发往 10.8.0.4 的 HTTP 流量	ip.dst == 10.8.0.4 && http
+发往 10.8.0.4 的 HTTP 请求	ip.dst == 10.8.0.4 && http.request
+发往 10.8.0.4 的 HTTP 响应	ip.dst == 10.8.0.4 && http.response
+发往 10.8.0.4:80 的 TCP 流量	ip.dst == 10.8.0.4 && tcp.dstport == 80
+发往 10.8.0.4 的 HTTP GET 请求	ip.dst == 10.8.0.4 && http.request.method == "GET"
+双向 HTTP 流量（与 10.8.0.4 相关）	ip.addr == 10.8.0.4 && http
+ip.dst == 10.8.0.4 && tcp.port == 8080
+
+** Wireshark 保存Filter的删除方法
+C:\Users\ 用户名 \AppData\Roaming\Wireshark文件夹下有一个preferences文件,
+打开文件搜搜  ####### Filter Expressions ######## ,看到所有保存的Filter,三行一组,可删除

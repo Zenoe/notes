@@ -1,0 +1,16 @@
+Application Shimming
+下载ADK
+打开Compatibility Administrator (32-bit)
+custom database
+  create new application fix, choose exe
+  next
+  next-choose injectdll, setting parameter - command line to be the path of dll
+  next no need to select any
+  finish, save database like test.sdb
+
+admin open cmd
+run sdbinst test.sdb
+dblclick the exe to check the result
+
+remove shim:
+sdbinst -u test.sdb

@@ -1,0 +1,45 @@
+* get the address of stubfunction( hookfunc )
+Hook_MessageBoxW: is a custom define function to replace target function
+When a function is compiled, its machine code gets placed somewhere in memory. The function's name decays into a pointer to that first byte of its machine code.
+
+&Hook_MessageBoxW   // explicit: "give me the address of this function"
+ Hook_MessageBoxW   // implicit: function name alone also decays to its address, point to the first instruction of the function body
+
+void* hookStub = reinterpret_cast<void*>(&Hook_MessageBoxW);
+    &Hook_MessageBoxW               Get the memory address of that function
+    reinterpret_cast<void*>(...)    Treat it as a raw generic pointer (no type info)
+    void* hookStub                  Store that address in a generic pointer variable
+
+Memory:
+┌─────────────┬──────────────────────────────┐
+│  Address    │  Contents                    │
+├─────────────┼──────────────────────────────┤
+│  0x1000     │  Hook_MessageBoxW() lives here│
+├─────────────┼──────────────────────────────┤
+│  0x2000     │  hookStub = 0x1000           │  ← points TO the function
+└─────────────┴──────────────────────────────┘
+
+Think of a function like a house:
+
+The house = the function's actual code
+The street address = &Hook_MessageBoxW
+void* hookStub = a piece of paper with that address written on it
+
+* exchange pointer
+#+begin_src cpp
+DWORD oldProtect = 0;
+    if (!VirtualProtect(slot, sizeof(void*), PAGE_READWRITE, &oldProtect))
+        return false;
+    // Atomic swap — Sandboxie uses InterlockedExchangePointer
+    *oldValue = InterlockedExchangePointer(slot, newValue);
+    // Restore original page protection
+    DWORD dummy = 0;
+    VirtualProtect(slot, sizeof(void*), oldProtect, &dummy);
+#+end_src
+after the code, now
+*slot now contains newValue
+*oldValue holds whatever *slot contained before
+
+IAT/vtable hook pattern — patching a pointer in read-only memory to redirect calls to your own function, while saving the original so you can call through or unhook later.
+
+One subtle thing worth noting: the VirtualProtect → write → VirtualProtect sequence is not atomic as a whole. The InterlockedExchange only makes the pointer write itself atomic; another thread could observe the page protection change window. For a hook installer that runs once at startup this is typically fine, but it's worth being aware of in hot-path scenarios.

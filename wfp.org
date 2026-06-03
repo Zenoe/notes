@@ -1,0 +1,105 @@
+* egister callout, add callout, add filter, implement classify function
+* FWPM_LAYER_ALE_CONNECT_REDIRECT_V4
+What You Can Modify at This Layer
+
+Remote (destination) IP address
+Remote (destination) port
+Local (source) IP address
+Local (source) port
+Typical use: Traffic redirection, proxying
+** What It Does NOT Cover
+
+Inbound connections — use FWPM_LAYER_ALE_ACCEPT_REDIRECT_V4 for that
+Already-established connections — redirection must happen before the connection is made
+Raw sockets — those go through different layers
+** 重定向到本机时可能引起死循环(把流量重定向到本机的代理进程（比如一个位于 127.0.0.1 的用户态程序)
+概念	                本质	        何时使用	        是否必需
+修改 remoteAddressAndPort	重定向的执行动作	这是重定向的“正事”，直接把 1.2.3.4 改成 127.0.0.1。	总是需要。不修改地址，就无法改变数据包的去向。
+FwpsRedirectHandleCreate	处理本地代理的“许可证”和“防呆锁”	1. 把流量指向本机代理进程。 2. 连接已被重定向过一次，防止二次重定向。	取决于场景。如果你只是想把流量从北京重定向到上海的网关，可能不需要；但只要指向本机的 127.0.0.1，就必须使用。
+* FWPM_LAYER_ALE_BIND_REDIRECT_V4
+can modify:
+Local IP address (e.g., 0.0.0.0 → 10.0.0.1)
+Local port (e.g., port 0 → specific port, or remap a specific port)
+Typical use: Interface selection, port policy
+
+
+** wfp The Core Limitation
+CONNECT_REDIRECT and BIND_REDIRECT operate at the ALE (Application Layer Enforcement) layer — they only see socket-based traffic. They are blind to:
+
+Raw IP packets sent via SOCK_RAW
+ICMP
+Packets injected directly at NDIS
+Traffic from kernel drivers that bypass the socket layer
+Non-TCP/UDP protocols (GRE, ESP, etc.)
+
+
+** What a WFP-only VPN Looks Like in Practice
+This architecture is real and used by modern "userspace VPN" products:
+┌─────────────────────────────────────┐
+│            Application              │
+├─────────────────────────────────────┤
+│          Winsock / TCP/IP           │
+├─────────────────────────────────────┤
+│     WFP CONNECT_REDIRECT callout    │
+│  redirects dst → 127.0.0.1:localport│
+├─────────────────────────────────────┤
+│         Routing / Physical NIC      │
+└─────────────────────────────────────┘
+          ↓ redirected flow
+┌─────────────────────────────────────┐
+│       Local Proxy Process           │
+│  (receives the redirected socket)   │
+│  wraps in SSL → sends to VPN server │
+│  via Physical NIC                   │
+└─────────────────────────────────────┘
+The local proxy uses FwpsQueryConnectionRedirectState + original destination retrieval to know where the app actually wanted to connect, then proxies it through the tunnel
+
+Use CaseWFP Redirect Sufficient?
+HTTP/HTTPS transparent proxy✅ YesDNS redirection✅ Yes (UDP connect)Per-app split tunneling (TCP/UDP)✅ YesFull-tunnel VPN (all IP traffic)❌ No — need TAP/TUN or NDISGaming / voice (raw UDP, custom protocols)⚠️ RiskyICMP / ping through tunnel❌ No
+
+* FwpmSubLayerAdd0 is optional
+When you don't specify a sublayer in your filter, WFP automatically places it in the default sublayer (FWPM_SUBLAYER_UNIVERSAL). That works fine for simple cases like yours.
+People add a custom sublayer when they need:
+
+Weight/priority control — sublayers have their own weight, so you can ensure your callout's filters run before/after other vendors' filters (AV software, VPNs, etc.)
+Atomic cleanup — if you add many filters, deleting the sublayer removes all of them at once instead of tracking individual filter IDs
+Isolation — your filters won't conflict with or be affected by other drivers modifying the default sublayer
+Multiple drivers coexisting — each driver gets its own sublayer namespace to avoid collisions
+
+Why your code doesn't need it
+
+Single callout, single filter
+You're using FWPM_SESSION_FLAG_DYNAMIC — so everything is auto-cleaned up when the engine handle closes anyway
+No conflict with other WFP consumers matters for your use case
+The default sublayer weight is sufficient
+* FwpmTransactionBegin0 / FwpmTransactionCommit0 / FwpmTransactionAbort0 wraps multiple BFE operations in an atomic transaction, similar to a database transaction.
+#+begin_src cpp
+
+FwpmTransactionBegin0(gEngineHandle, 0);
+
+FwpmCalloutAdd0(...);
+FwpmSubLayerAdd0(...);
+FwpmFilterAdd0(...);
+
+FwpmTransactionCommit0(gEngineHandle);  // all succeed together
+// or FwpmTransactionAbort0(...)        // all roll back together
+#+end_src
+
+Why your code doesn't need it
+You already have sequential error handling — each step checks NT_SUCCESS and manually cleans up on failure. That achieves the same safe outcome, just more verbosely.
+Also, FWPM_SESSION_FLAG_DYNAMIC gives you an implicit safety net — if the driver unloads or crashes mid-setup, BFE auto-removes everything tied to that session handle anyway.
+
+* StartService 失败 2150760457: 具有该 GUID 或 LUID 的对象已经存在
+In WFP this usually means one of these already exists:
+a sublayer GUID
+a callout GUID
+a filter GUID
+a provider GUID
+sometimes a callout registration with the same runtime ID/LUID
+
+If your driver calls things like:
+
+FwpmSubLayerAdd0(...)
+FwpmCalloutAdd0(...)
+FwpsCalloutRegister0(...)
+FwpmFilterAdd0(...)
