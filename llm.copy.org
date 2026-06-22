@@ -1,3 +1,90 @@
+
+I have built a custom sandbox called SandboxDemo. It already has:
+1. A kernel driver for process creation monitoring and isolation.
+
+2. Chrome profile and other paths are already redirected to C:\SandboxDemo\Box00\...
+3. When a sandboxed Chrome downloads a file:
+The file is physically saved in the sandbox folder (C:\SandboxDemo\Box00\Downloads).
+When the user clicks "Show in Folder" on the Chrome downloads page: it open C:\SandboxDemo\Box00\Downloads which is not expected
+4. i add the dll injection code files from sandboxie
+
+Goal:
+When the user clicks "Show in Folder" on the Chrome downloads page:
+Explorer is launched inside the sandbox
+The path passed to Explorer should be the real Downloads folder (C:\Users\Username\Downloads).
+Explorer should see a merged view: real files from host Downloads + files from the sandbox Downloads folder.
+
+Technical Requirements:
+Early Injection learn from sandboxie LowLevel.dll injection
+Core Hook: Directory Enumeration
+implement robust hooks for:
+NtQueryDirectoryFile
+NtQueryDirectoryFileEx
+Possibly NtQueryDirectoryFile with FileDirectoryInformation, FileFullDirectoryInformation, FileIdFullDirectoryInformation, etc.
+
+Merged Directory Logic (the most important part)
+When a sandboxed process queries a directory that has a corresponding sandbox path:
+First enumerate the real directory.
+Then enumerate the sandbox directory.
+Merge the results, removing duplicates (sandboxed file wins / shadows real file).
+
+Path Translation Rules
+Define rules similar to Sandboxie (OpenFilePath, ReadFilePath, WriteFilePath, etc.).
+For Downloads folder: treat it as merged (read from both, write to sandbox).
+
+Shell Integration ("Show in Folder")
+Hook ShellExecuteEx, SHOpenFolderAndSelectItems, CoCreateInstance for shell objects if needed.
+Ensure the launched Explorer runs inside the sandbox and receives the real path.
+The injected Explorer should automatically see the merged view thanks to the directory hooks.
+
+Logging / debug output for hook behavior.
+add necessary logs for later diagnose
+
+
+windows modules installer
+
+template:
+
+You are [role/expertise].
+Goal: [what you want to achieve]
+Task: [specific request]
+Context: [background info]
+Requirements:
+- [bullet points]
+- Output format: [e.g. Markdown table, JSON, step-by-step]
+[Additional details or examples]
+
+
+Role: “Act as a senior Windows security engineer.”
+Context: “I’m debugging a kernel driver on Windows 11.”
+Task: “Explain why this callback might be failing.”
+Format: “Give me a step-by-step checklist with code examples.”
+
+
+What helps most
+Be specific instead of vague.
+
+Include constraints, like time, budget, audience, or platform.
+
+Ask for a preferred output style, such as bullet points, a table, or a concise summary.
+
+Break complex problems into smaller questions.
+
+Iterate: ask the AI to revise, critique, or improve its own answer.
+
+
+you are a senior Windows c++, expert in hooks and windows internals
+
+Context: I’m develop a sandboxdemo, it has features: processes isolation, virtual file system.
+such as : redirect files include chrome's profile to sandboxed dirs.
+and when sandboxed chrome downloads a file, it save in C:\SandboxDemo\Box00\Downloads, no in real download path
+
+there is a open source sandboxie-plus in which
+when clicking 'show in folder' in the downloads page of a sandbxoed chrome, the openning explorer is injected, with the path being the real download path but merge files/dirs from sandboxed downloaded path
+
+Task: “Explain why this callback might be failing.”
+Format: “Give me a step-by-step checklist with code examples.”
+
 * huggingface
 huggingface-cli download deepseek-ai/DeepSeek-R1-Distill-Llama-8B
 
@@ -46,40 +133,6 @@ CUDA_VISIBLE_DEVICES=5 vllm serve ./models/models--suayptalha--DeepSeek-R1-Disti
 * nvidia cuda
 nvcc -V
 nvidia-smi
-
-3. 查看CUDA可用设备数量（Python里）：
-python
-Copy
-Edit
-import torch
-print(torch.cuda.device_count())
-4. 查看当前设备名称：
-python
-Copy
-Edit
-import torch
-print(torch.cuda.get_device_name(0))
-🚀 运行简单CUDA测试
-5. 测试CUDA是否可用（Python）：
-python
-Copy
-Edit
-import torch
-print(torch.cuda.is_available())
-6. 显示当前设备内存信息：
-python
-Copy
-Edit
-import torch
-print(torch.cuda.memory_summary())
-📥 显存管理
-7. 清理显存：
-python
-Copy
-Edit
-import torch
-torch.cuda.empty_cache()
-
 
 📦 安装CUDA（如果你用conda）
 conda search cudatoolkit

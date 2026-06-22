@@ -475,3 +475,10 @@ This is also why ASLR for DLLs works the way it does: the **section** is created
 ## Quick mental model
 
 Think of a section object as a **contract** describing a region of memory (its size, protection, backing store). A `MapViewOfFile` call says "give my process a window onto that contract." Multiple windows from different processes can all look at the same underlying pages simultaneously — the kernel keeps them coherent through the PTE/PFN machinery.
+
+* memory
+The memory manager uses lazy evaluation not only to bring pages into memory but also to construct the page tables required to describe new pages
+* wholockme
+You can run Process Explorer, press Ctrl+F, and type the filename to see a list of open handles to that file.
+
+You can also use LockHunter

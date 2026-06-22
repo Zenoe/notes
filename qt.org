@@ -1,4 +1,26 @@
 
+* ChildWidget — forwards the signal upward:MainWindow — owns the slot and all logout logic:
+* SingleShotConnection 只有在对应信号触发后才会自动断开。
+VPN signal handlers no longer accumulate after failed retries
+意思是修复前，每次尝试连接 VPN 时，都会在 `onVpnConfFetched()` 中新增两个信号连接：
+
+```cpp
+// 这里原先写在slot: onVpnConfFetched中,改为写到 setupConnections里，去掉Qt::SingleShotConnection
+connect(VpnManager::connected, onVpnConnected, Qt::SingleShotConnection);
+connect(VpnManager::errorOccurred, errorHandler, Qt::SingleShotConnection);
+```
+
+`SingleShotConnection` 只有在对应信号触发后才会自动断开。
+
+例如第一次连接失败时：
+
+- `errorOccurred` 连接被断开。
+- `connected` 没触发，因此仍然保留。
+
+第二次重试又新增一个 `connected` 连接。重试成功后，两个连接会同时执行，导致 `onVpnConnected()` 被调用两次，可能重复调整路由、切换页面或请求资源。
+
+现在这些信号只在 `setupConnections()` 中注册一次，所以无论失败和重试多少次，每个信号都只处理一次。
+
 * QString
 const int slash = cidr.lastIndexOf(u'/');
 👉 为什么加 u？

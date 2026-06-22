@@ -1,3 +1,6 @@
+* windows open 22
+New-NetFirewallRule -Name "SSH_Port_22" -DisplayName "Open SSH Port 22" -Direction Inbound -Action Allow -Protocol TCP -LocalPort 22
+
 ssh -o "StrictHostKeyChecking=no" user@host
 * ask for password after ssh-copy-id
 check log： /var/log/auth.log

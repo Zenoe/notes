@@ -13,10 +13,6 @@ void* handle = CLASSIFY_CONTEXT_TO_HANDLE(context);
 // handle now equals context (same address)
 The key is that ULONG_PTR is guaranteed to be pointer-sized on the target platform (32-bit or 64-bit).
 
-* 0xc0000022 access denied
-驱动服务start 失败，访问拒绝
-PsSetCreateProcessNotifyRoutineEx is failing with STATUS_ACCESS_DENIED because the driver image was not built with IMAGE_DLLCHARACTERISTICS_FORCE_INTEGRITY
-link->命令行添加/INTEGRITYCHECK
 * 驱动虚拟机测试
 禁用安全启动
 
@@ -82,11 +78,21 @@ sc start HelloMinifilter
 fltmc load HelloMinifilter
 启动报错打开 debugview capture kernal 可以看到更本质的错误信号
 
-load时说文件找不到，但是debugview 显示的是注册失败
-FltRegisterFilter 会报 0xC0000034？
-对于 Minifilter 驱动，这个错误通常不是指“文件找不到”，而是指 “注册表里的实例（Instance）配置信息找不到”。
-
+** 0xc0000022 access denied
+驱动服务start 失败，访问拒绝
+PsSetCreateProcessNotifyRoutineEx is failing with STATUS_ACCESS_DENIED because the driver image was not built with IMAGE_DLLCHARACTERISTICS_FORCE_INTEGRITY
+link->命令行添加/INTEGRITYCHECK
+** 0xc0000034
 当 FltRegisterFilter 运行时，它会去 HKEY_LOCAL_MACHINE\System\CurrentControlSet\Services\HelloMinifilter 下面寻找该驱动的 Instances 定义。如果找不到，就会报这个错
+DriverEntry failed 0xc0000034 for driver \REGISTRY\MACHINE\SYSTEM\ControlSet001\Services\SandboxDriver
+0xc0000034 = STATUS_OBJECT_NAME_NOT_FOUND，是DriverEntry 内部找不到某个注册表键或对象，驱动代码在初始化时查询了一个不存在的注册表路径。
+
+原因: 文件系统微过滤驱动在 DriverEntry 里通常会调用 FltRegisterFilter，它需要注册表下有 Instances\DefaultInstance 才能成功。
+需要：
+reg add "HKLM\SYSTEM\CurrentControlSet\Services\SandboxDriver\Instances" /v DefaultInstance /d "SandboxDriver Instance" /f
+reg add "HKLM\SYSTEM\CurrentControlSet\Services\SandboxDriver\Instances\SandboxDriver Instance" /v Altitude /d "370000" /t REG_SZ /f
+reg add "HKLM\SYSTEM\CurrentControlSet\Services\SandboxDriver\Instances\SandboxDriver Instance" /v Flags /t REG_DWORD /d 0 /f
+
 
 * win10 不兼容
 win11 上开发时，编译器要求放在 Parameters 下
@@ -106,21 +112,10 @@ HKR,"Instances\"%DefaultInstance%,"Flags",0x00010001,0x0
 # solutin
 If it's older than Windows 10 1903, try putting the keys at both locations:
 在win10上执行以下就可以启动驱动了
-#+begin_src
 
-reg add "HKLM\SYSTEM\CurrentControlSet\Services\sbDemoDrv\Instances" /v DefaultInstance /t REG_SZ /d "sbDemoDrv Instance" /f
-
-reg add "HKLM\SYSTEM\CurrentControlSet\Services\sbDemoDrv\Instances\sbDemoDrv Instance" /v Altitude /t REG_SZ /d "370000" /f
-
-reg add "HKLM\SYSTEM\CurrentControlSet\Services\sbDemoDrv\Instances\sbDemoDrv Instance" /v Flags /t REG_DWORD /d 0 /f
-
-:: Legacy path (no Parameters)
 reg add "HKLM\SYSTEM\CurrentControlSet\Services\HelloMinifilter\Instances" /v DefaultInstance /t REG_SZ /d "HelloMinifilter Instance" /f
-
 reg add "HKLM\SYSTEM\CurrentControlSet\Services\HelloMinifilter\Instances\HelloMinifilter Instance" /v Altitude /t REG_SZ /d "370000" /f
-
 reg add "HKLM\SYSTEM\CurrentControlSet\Services\HelloMinifilter\Instances\HelloMinifilter Instance" /v Flags /t REG_DWORD /d 0 /f
-#+end_src
 
 
 * 注册表 ImagePath 指向\SystemRoot\System32\drivers\HelloMinifilter.sys
@@ -128,8 +123,11 @@ HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Services\HelloMinifilter
 
 * 查看
 sc query HelloMinifilter
+查看当前所有的过滤驱动实例绑定情况：
 fltmc instances
+查看当前已加载（正在运行）的所有 Minifilter 驱动：
 fltmc filters
+
 # enumerate
 pnputil -e
 pnputil /enum-devices /instanceid "你的设备实例ID"
@@ -294,3 +292,5 @@ IO_IGNORE_SHARE_ACCESS_CHECK 的作用
     典型场景：沙箱驱动需要隔离访问，自己必须能打开，不管其他进程怎么锁定
 CreateDisposition	FILE_OPEN	只打开已存在的目录，不创建
 CreateOptions	FILE_DIRECTORY_FILE | FILE_SYNCHRONOUS_IO_NONALERT	打开的是目录 + 同步 I/O（无 APC 通知
+
+* IoReplaceFileObjectName takes ownership of the buffer you pass it. no need to free the buffer if on success

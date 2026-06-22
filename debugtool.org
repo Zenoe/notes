@@ -1,3 +1,49 @@
+* debug remote exe
+1. on remote host start
+   要先安装windbg, 然后就有了 dbgsrvX64.exe
+    dbgsrvX64.exe -t tcp:port=19999
+    netstat -ano | findstr :19999
+    taskkill /IM dbgsrv.exe /F
+2. 确定 19999端口可以连,防火墙设置
+3. open windbg locally,
+   File-> Connect to Process Server
+   File-> attach process(attach process on remote host)
+   或命令：
+    .attach <PID>
+
+** 开始调试
+    先加载符号
+    .sympath srv*c:\symbols*https://msdl.microsoft.com/download/symbols
+    .sympath+ C:\path\to\foo\pdb        ← 加上 foo.exe 自己的 pdb
+    .reload /f                           ← 强制重新加载
+    验证符号是否加载成功：
+    lm m foo                             ← 查看 foo.exe 模块状态
+    x foo!*Main*                         ← 搜索函数名
+
+    3. 设置断点
+    bp foo!CMyClass::DoSomething         ← 按函数名下断点
+    bp CMyClass::DoSomething (省略了模块名有一定风险，重名情况)
+    bp 0x00401234                        ← 按地址下断点
+    bu foo!main                          ← 延迟断点（模块未加载时用）
+
+    4. 让进程继续运行
+    g                                    ← go，继续运行直到断点
+
+    5. 断点命中后常用命令
+    k                                    ← 查看调用栈
+    kv                                   ← 调用栈 + 参数
+    dv                                   ← 查看局部变量
+    dt foo!CMyClass 0x12345678           ← 查看结构体
+    p                                    ← step over（单步跳过）
+    t                                    ← step into（单步进入）
+    gu                                   ← step out（运行到函数返回）
+
+    6. 查看内存 / 寄存器
+    r                                    ← 查看所有寄存器
+    dd 0x12345678                        ← 以 DWORD 查看内存
+    du 0x12345678                        ← 以 Unicode 字符串查看
+    da 0x12345678                        ← 以 ASCII 字符串查看
+
 * debugview
 ** 字体太小
 修改 DebugView 的 DPI 缩放设置（最快）

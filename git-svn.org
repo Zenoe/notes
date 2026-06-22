@@ -3,16 +3,23 @@ git add -A	✔️	✔️	✔️	Stage all (new, modified, deleted) files
 git add .	✔️	✔️	✔️	Stage all (new, modified, deleted) files in current folder
 git add -u	❌	✔️	✔️	Stage modified and deleted files only
 git add --ignore-removal .	✔️	✔️	❌	Stage new and modified files only
+
+
+curl -o .gitignore https://raw.githubusercontent.com/github/gitignore/main/VisualStudio.gitignore
+
 * git line ending :carriage:return:
 Make 'git diff' ignore ^M
 GitHub suggests that you should make sure to only use \n as a newline character in git-handled repos. There's an option to auto-convert:
 git config --global core.autocrlf true
-* git checkout -b BRANCH_NAME creates a new branch and checks out the new branch while git branch BRANCH_NAME creates a new branch but leaves you on the same branch.
-
+* branch
+git checkout -b BRANCH_NAME creates a new branch and checks out the new branch
 In other words git checkout -b BRANCH_NAME does the following for you.
-
+git branch fixclink c6fe739 # create a branch from log, no switching to it
 git branch BRANCH_NAME    # create a new branch
 git switch BRANCH_NAME    # then switch to the new branch
+To see exactly which commit (log) your branches are pointing to, you can use the git branch -v
+see all branches (including remote-tracking branches) and the full commit hashes: git branch -a -vv
+
 * [[https://stackoverflow.com/questions/68775869/support-for-password-authentication-was-removed-please-use-a-personal-access-to][Support for password authentication was removed. Please use a personal access token instead]]
 From 2021-08-13, GitHub is no longer accepting account passwords when authenticating Git operations. You need to add a PAT (Personal Access Token) instead, and you can follow the below method to add a PAT on your system.
 
