@@ -1,3 +1,50 @@
+* Inf2Cat error: DriverVer set to a date in the future (postdated DriverVer not allowed) in SandboxFlt\sandboxflt.inf.
+WDK 的 StampInf 默认配置会把 INF 里的 DriverVer 自动改成当天日期：07/05/2026。Inf2Cat 校验时认为这个日期是未来日期，所以报：
+22.9.7: DriverVer set to a date in the future
+在 [SandboxFlt.vcxproj](C:/Users/2004l/source/repos/wfp/RevDrv/sandbox_demo/driver/SandboxFlt/SandboxFlt/SandboxFlt.vcxproj) 里固定了 StampInf 输出：
+<Inf Include="SandboxFlt.inf">
+  <DateStamp>01/01/2025</DateStamp>
+  <TimeStamp>1.0.0.0</TimeStamp>
+</Inf>
+验证构建时已经看到：
+Stamping [Version] section with DriverVer=01/01/2025,1.0.0.0
+并且 Inf2Cat 通过，cat 也生成并签名了。VS 里如果还看到 InfVerif.dll 加载异常，那是另一个 WDK 安装/路径问题，不是这个 DriverVer future error。
+
+** 既然之前没有改vcxproj,为什么突然就出这个错了
+因为触发条件不是 .vcxproj 变了，而是 WDK 在每次构建时都会重新 stamp 中间 INF。
+之前项目里的源码 INF 一直是：
+DriverVer = 01/01/2025,1.0.0.0
+但构建时 WDK 默认会运行：
+stampinf.exe -d "*" -v "*"
+这两个 * 的意思是：把输出目录里的中间 INF 改成“当前日期、当前时间版本”。所以它生成了：
+DriverVer = 07/05/2026,...
+然后 inf2cat.exe 校验这个包时，认为 07/05/2026 是未来日期，于是报 22.9.7。
+为什么“突然”出现，通常是这几个因素之一：
+今天系统日期/时区和 inf2cat 使用的 UTC 校验跨日了；你当前环境是 Asia/Shanghai，凌晨构建时更容易出现“本地日期已经到 7/5，但 UTC 还在 7/4”的情况。
+之前没有跑到 Inf2Cat 阶段，比如链接失败、sys 被占用、或只编译了 .sys。
+之前中间 INF 没被重新 stamp，增量构建沿用了旧输出。
+VS/WDK 的 Driver Package 阶段被启用后才开始严格跑 inf2cat。
+所以 .vcxproj 没改也会突然出这个错。我的改动只是把 WDK 的自动 * 日期固定住，避免以后凌晨/时区/增量构建导致同样问题。
+* 打开word [SandboxFlt] Rename target redirect failed: c00000d4 class=10 sourceInSandbox=1
+这个rename 是什么
+这个日志里的 rename 是 IRP_MJ_SET_INFORMATION 里的 FileRenameInformation，class=10 就是 FileRenameInformation。
+含义是：Word 请求把一个已经在 sandbox 里的文件改名/移动到另一个目标名。
+日志：
+[SandboxFlt] Rename target redirect failed: c00000d4 class=10 sourceInSandbox=1
+逐项解释：
+class=10：这是 rename，不是普通 create/write。
+sourceInSandbox=1：被 rename 的源文件已经在 box/VHD 里。
+c00000d4：STATUS_NOT_SAME_DEVICE，意思是“不能跨设备 rename”。
+所以它大概率是这种操作：
+源：\Device\VhdVolume...\Box00\drive\Users\admin\...\某个 Word 临时文件
+目标：另一个路径上的 ~WRL / ~WRD / .tmp / Normal.dotm 相关文件
+Word 打开时也会做 rename，不只是保存时。常见包括：
+~$xxx.docx              锁文件
+~WRLxxxx.tmp            备份/锁相关临时文件
+~WRDxxxx.tmp            保存事务临时文件
+Normal.dotm 临时文件     模板加载/恢复状态
+这条日志说明当前代码走到了“改写 rename 目标”路径，但底层文件系统认为源和目标不在同一个 device/volume 上。引入 VHD 后很容易发生，因为源路径可能已经是 VHD 的 \Device\...，而 rename target 解析时还带着原 volume 的语义。
+关键点：Windows rename 不能跨卷。跨卷必须 copy + delete。对 Word 来说，如果这个 rename 是 safe-save 状态机的一环，驱动必须把它虚拟化成 box 内 rename，或者在 STATUS_NOT_SAME_DEVICE 时 fallback 到 copy/delete，否则 Word 会认为权限/保存失败。
 * #define CLASSIFY_CONTEXT_TO_HANDLE(ctx) \
     ((void*)(ULONG_PTR)(ctx))           // ULONG_PTR round-trip preserves the address
 

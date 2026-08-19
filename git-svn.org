@@ -1,11 +1,38 @@
-Command	New Files	Modified Files	Deleted Files	Description
-git add -A	✔️	✔️	✔️	Stage all (new, modified, deleted) files
-git add .	✔️	✔️	✔️	Stage all (new, modified, deleted) files in current folder
-git add -u	❌	✔️	✔️	Stage modified and deleted files only
-git add --ignore-removal .	✔️	✔️	❌	Stage new and modified files only
-
+git add -A Stage all (new, modified, deleted) files
+git add . Stage all (new, modified, deleted) files in current folder
+git add -u Stage modified and deleted files only
+git add --ignore-removal . Stage new and modified files only
 
 curl -o .gitignore https://raw.githubusercontent.com/github/gitignore/main/VisualStudio.gitignore
+
+* git push clean to origin
+提交到remote origin2,不包含历史记录
+
+git checkout --orphan clean-branch
+git add -A
+git commit -m "Initial commit"
+git push origin2 clean-branch:main --force
+git checkout main  # switch back
+git branch -D clean-branch  # cleanup
+
+# Push to both remotes as usual
+git push origin main
+git push origin2 main
+
+RemoteHistoryorigin     Full history
+✅origin2       From this point forward only
+
+git push origin2 clean-branch:main --force
+#           ^       ^              ^
+#         remote  local:remote   overwrite
+
+** push to 2 origins with one command
+Add this to .git/config:
+ini[remote "all"]
+    url = <origin-url>
+    url = <origin2-url>
+Then:
+bashgit push all main
 
 * git line ending :carriage:return:
 Make 'git diff' ignore ^M
@@ -20,22 +47,32 @@ git switch BRANCH_NAME    # then switch to the new branch
 To see exactly which commit (log) your branches are pointing to, you can use the git branch -v
 see all branches (including remote-tracking branches) and the full commit hashes: git branch -a -vv
 
+* git push -u origin HEAD
+-u --set-upstream 的简写，设置上游跟踪分支
+HEAD	指向当前本地分支的指针
+把当前分支的内容推送到远程仓库 origin 上，创建一个与本地分支同名的远程分支，并且把它们关联起来，这样以后我直接打 git push 就行了
 * [[https://stackoverflow.com/questions/68775869/support-for-password-authentication-was-removed-please-use-a-personal-access-to][Support for password authentication was removed. Please use a personal access token instead]]
 From 2021-08-13, GitHub is no longer accepting account passwords when authenticating Git operations. You need to add a PAT (Personal Access Token) instead, and you can follow the below method to add a PAT on your system.
 
 [[https://stackoverflow.com/questions/68775869/message-support-for-password-authentication-was-removed-please-use-a-personal][Create Personal Access Token on GitHub]]
 From your GitHub account, go to Settings → Developer Settings → Personal Access Token → Generate New Token (Give your password) → Fillup the form → click Generate token → Copy the generated Token, it will be something like ghp_sFhFsSHhTzMDreGRLjmks4Tzuzgthdvfsrta
 
+* git remote rm origin 会把所有remote 名字为origin 信息都删除了
+恢复：
+git remote add origin https://github.com/Zenoe/learningttt.git
+git fetch origin  // 获取远程信息
 * proxy
 git config --global --unset http.proxy
 git config --global --get http.proxy
 
 git config --global https.proxy ''
 
-git config --global https.proxy http://10.110.198.52:20171
-git config --global http.proxy http://10.110.198.52:20171
+git config --global https.proxy http://192.168.1.121:10808
+git config --global http.proxy http://192.168.1.121:10808
 
-set HTTP_PROXY=http://10.110.198.52:20171
+git config --global https.proxy http://127.0.0.1:10808
+git config --global http.proxy http://127.0.0.1:10808
+
 set HTTPS_PROXY=http://10.110.198.52:20171
 
 
@@ -46,9 +83,8 @@ set HTTP_PROXY=http://10.110.198.52:20172
 set HTTPS_PROXY=http://10.110.198.52:20172
 export http_proxy=
 export https_proxy=
-set http_proxy=http://10.110.198.52:20172
-set https_proxy=http://10.110.198.52:20172
-git push origin master
+set http_proxy=http://192.168.1.121:10808
+set https_proxy=http://192.168.1.121:10808
 
 windows:
 netsh winhttp show proxy
@@ -99,6 +135,9 @@ This branch tracking is set up for you automatically when you clone a repository
 
 --set-upstream is deprecated in git 1.9.x, apparently. Going forward you'd want to use something like git branch -u origin/master, assuming you've checked out master already. If not, git branch -u origin/master master will wor
 * git diff
+diff stash
+git diff stash@{0}^1 stash@{0} -- conanfile.py
+
 git diff HEAD:tools/mserver/mserver5.c HEAD^^:tools/mserver/mserver5.c
 git diff hash1 hash2 filename
 git diff HEAD~2 HEAD -- main.c

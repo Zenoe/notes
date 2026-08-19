@@ -1,3 +1,21 @@
+WireGuard 是三层（网络层/IP 层）隧道，不是四层。
+它封装的是完整 IP 数据包，所以基本不关心里面是什么上层协议：
+外层 UDP + WireGuard 加密
+└── 内层 IP
+    ├── TCP
+    │   ├── HTTP
+    │   └── HTTPS
+    ├── UDP
+    │   └── DNS
+    └── ICMP
+        └── ping
+
+例如 DNS 查询经过 WireGuard 时：
+原始内层：IP + UDP + DNS，目标 114.114.114.114:53
+WireGuard：对整个内层 IP 数据包加密
+外层：IP + UDP，目标 VPN服务器:51820
+
+
 sslvpn从vnic读取报文后封装
 属性,           内层报文 (原始 Payload),        外层报文 (封装后)
 源地址,           虚拟网卡 IP (如 10.8.0.6),        真实物理 IP (如 192.168.1.5)
@@ -35,8 +53,8 @@ sudo apt install wireguard
 启动：
 sudo wg-quick up wg0
 
-install.sh
-https://github.com/angristan/wireguard-install
+systemctl status wg-quick@wg0
+
 * command
 /etc/wireguard/wg0.conf
 sudo ip link show wg0
@@ -87,15 +105,21 @@ sudo wg-quick up wg0
 如果成功，会看到类似：
 
 interface: wg0
-* curl -O https://raw.githubusercontent.com/angristan/wireguard-install/master/wireguard-install.sh
+* install
+curl -O https://raw.githubusercontent.com/angristan/wireguard-install/master/wireguard-install.sh
 sudo bash wireguard-install.sh
 自动
 生成 server
 生成 client
 配好 NAT
 
-* network
-tracert -d 8.8.8.8
+wg-quick up wg0
+systemctl status wg-quick@wg0
+失败的话, 删除手动创建的wg0
+wg-quick down wg0
+sudo ip link delete wg0
+sudo systemctl start wg-quick@wg0
+sudo systemctl status wg-quick@wg0
 
 * ip 转发
 # 临时开启
@@ -105,10 +129,17 @@ sudo sysctl -w net.ipv4.ip_forward=1
 echo "net.ipv4.ip_forward = 1" | sudo tee -a /etc/sysctl.conf
 sudo sysctl -p
 
+
 nat
 # 假设虚拟机的外网接口是 eth0（通常是连接宿主机的网卡）
-sudo iptables -t nat -A POSTROUTING -o eth0 -j MASQUERADE
+sudo iptables -t nat -A POSTROUTING -o ens34 -j MASQUERADE
+sudo iptables -t nat -A POSTROUTING -o ens34 -j MASQUERADE
 
+** ipv6开启
+net.ipv6.conf.all.disable_ipv6 = 0
+net.ipv6.conf.default.disable_ipv6 = 0
+net.ipv6.conf.lo.disable_ipv6 = 0
+sysctl -p
 * protocol
 the client should generate its own private key locally so it never travels over the network, even via HTTPS.
 
@@ -127,24 +158,3 @@ Trust Model	Static (Public keys must be pre-shared)
 Protocol Stealth	High (No response to unknown keys)
 Config Delivery	Flexible (HTTPS, QR Codes, MDM, or USB)
 
-* dispatch conf:
-Common Implementation Methods:
-Self-Hosted Portals: Tools like WG-Easy, Firezone, or Netmaker provide a web interface behind HTTPS. A user logs in (via SSO or password), and the portal generates a config file or a QR code for them to download.
-
-MDM Distribution: In corporate environments, the HTTPS-based Mobile Device Management (MDM) system pushes the .conf file directly to the user's device.
-
-Manual Web Server: You could technically host the .conf files on a private, authenticated web server, though this is less secure than a dedicated management tool.
-
-A Note on Security:
-If you use HTTPS to deliver the config, ensure:
-
-Mutual Authentication: Only authorized users can access the URL.
-
-TLS Security: Use strong encryption so the private key (if included in the generated download) isn't intercepted.
-
-* AllowedIPs = 10.0.0.0/8, ::/0
-这里的 ::/0 等价于“所有 IPv6 流量都走 VPN”。
-
-AllowedIPs = 10.0.0.0/8
-IPv4 只有 10/8 走隧道
-IPv6 完全不被 WireGuard 接管（仍然走系统默认路由或本地 ISP）

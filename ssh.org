@@ -1,3 +1,22 @@
+* ssh-copy-id success but ssh requires password
+
+ssh -v root@192.168.1.106
+debug1: loaded pubkey from /home/2004l/.ssh/id_ed25519: ED25519 ...
+debug1: no identity pubkey loaded from /home/2004l/.ssh/id_ed25519
+
+Loaded but then immediately "no identity pubkey loaded" — this means your key has a passphrase and the SSH agent isn't holding it. SSH can read the key file but can't use it without the passphrase being unlocked.
+
+Fix it by adding your key to the agent:
+
+eval $(ssh-agent)
+ssh-add ~/.ssh/id_ed25519
+
+put the script in ~/.bashrc to persist across sessions
+#+begin_src bash
+    eval $(ssh-agent) > /dev/null
+    ssh-add ~/.ssh/id_ed25519 2>/dev/null
+#+end_src
+
 * windows open 22
 New-NetFirewallRule -Name "SSH_Port_22" -DisplayName "Open SSH Port 22" -Direction Inbound -Action Allow -Protocol TCP -LocalPort 22
 
@@ -52,28 +71,6 @@ Now from any other computer (e.g., clientcomputer), log in to relayserver. Then 
 One thing to take note is that the SSH login/password you type for localhost should be for homeserver, not for relayserver, since you are logging in to homeserver via the tunnel's local endpoint. So do not type login/password for relayserver. After successful login, you will be on homeserver.
 
 While the above method allows you to reach homeserver behind NAT, you need to log in twice: first to relayserver, and then to homeserver. This is because the end point of an SSH tunnel on relayserver is binding to loopback address (127.0.0.1).
-
-* bind ssh server to the address specified by client( default binds to the loopback address  )
-Open /etc/ssh/sshd_config at relayserver and add the following line.
-
-    GatewayPorts clientspecified
-
-Restart sshd.
-
-Now let's initiate a reverse SSH tunnel from homeserver as follows.
-
-    homeserver~$ ssh -fN -R 1.1.1.1:10022:localhost:22 relayserver_user@1.1.1.1
-    ssh -fN -R 172.28.57.44:10022:localhost:22 root@172.28.57.44
-
-Log in to relayserver and confirm with netstat command that a reverse SSH tunnel is established successfully.
-
-    relayserver~$ sudo netstat -nap | grep 10022
-    tcp      0      0 1.1.1.1:10022     0.0.0.0:*           LISTEN      1538/sshd: dev
-Unlike a previous case, the end point of a tunnel is now at 1.1.1.1:10022 (relayserver's public IP address), not 127.0.0.1:10022. This means that the end point of the tunnel is reachable from an external host.
-
-Now from any other computer (e.g., clientcomputer), type the following command to gain access to NATed homeserver.
-
-    clientcomputer~$ ssh -p 10022 homeserver_user@1.1.1.1
 
 * capture output of remote script via ssh
 local RESULTS

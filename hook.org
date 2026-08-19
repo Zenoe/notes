@@ -1,3 +1,154 @@
+* sandboxDemo hooks include
+shell32.dll: SHOpenFolderAndSelectItems, ShellExecuteW, ShellExecuteExW
+kernel32.dll: CreateProcessW
+user32.dll: OpenClipboard, CloseClipboard, EmptyClipboard, SetClipboardData, GetClipboardData, IsClipboardFormatAvailable, CountClipboardFormats, EnumClipboardFormats, GetPriorityClipboardFormat
+gdi32.dll: StartDocW, StartDocA, StartPage, EndPage, EndDoc, AbortDoc
+winspool.drv: OpenPrinterW, OpenPrinterA, StartDocPrinterW, StartDocPrinterA, StartPagePrinter, WritePrinter, AddJobW, AddJobA, ScheduleJob
+comdlg32.dll: PrintDlgW, PrintDlgA, PrintDlgExW, PrintDlgExA
+
+CreateProcessW 的逻辑是：如果检测到启动的是 explorer.exe /select,... 或类似的 Explorer reveal 命令，就不真正启动 Explorer，而是发 IPC ShowInFolder，然后用隐藏的 cmd.exe /d /c exit 作为 no-op 子进程替代；其他 CreateProcessW 调用会原样透传给原始 API。
+
+* isolationDemo 改为Detours才可以隔离wps
+可以了。是因为改成detours的原因吗，现在还是有hook CreateProcessW吧，原来hook CreateProcessW会失败吧
+是的，关键差异就是改成 Detours 后，CreateProcessW hook 变稳定了。
+之前失败的原因大概率不是“hook CreateProcessW 这个方向错了”，而是我手写 IAT patch 太粗糙：
+只 patch 了当时已加载模块，后续模块加载后不会自动 patch
+直接遍历/改 IAT，容易碰到 WPS 自身加载器时序、保护页、延迟导入等边界
+32 位 WPS 场景更敏感，wps.exe 初始化阶段稍微不稳就会崩或无 GUI
+当时还叠加了对象 hook 规则过宽的问题
+现在 Detours 的差异：
+它直接改目标函数入口跳转，不依赖每个模块的 IAT
+事务式 attach：DetourTransactionBegin/Attach/Commit
+处理指令长度、跳板、线程更新这些细节更可靠
+所以 ksolaunch.exe hook CreateProcessW 后，能稳定把 WpsIsolationHook32.dll 注入到子进程 wps.exe
+现在仍然有 hook CreateProcessW：
+在 ksolaunch.exe 里 hook CreateProcessW
+用来捕获它创建的 wps.exe
+创建时先 CREATE_SUSPENDED
+注入同位数 hook DLL
+再恢复子进程线程
+同时 wps.exe 里也启用了对象 hook，用来隔离 WPS 单实例相关 mutex/event/semaphore，所以桌面 WPS 可以重新打开
+** addUniqueMarker解释
+addUniqueMarker 的作用：把一个 marker 规范化后加入列表，但避免重复。
+逻辑大概是：
+void addUniqueMarker(std::vector<std::wstring>* markers, std::wstring marker)
+{
+    marker = lower(marker);
+    if (marker.empty()) {
+        return;
+    }
+    if (std::find(markers->begin(), markers->end(), marker) == markers->end()) {
+        markers->push_back(marker);
+    }
+}
+含义：
+marker = lower(marker);
+把 marker 转成小写，后续匹配时大小写不敏感。例如 PowerPoint 和 powerpoint 会被视为同一个。
+
+if (marker.empty()) return;
+空字符串不加入，避免无意义规则。
+
+std::find(...) == markers->end()
+检查列表里是否已经有这个 marker。
+
+markers->push_back(marker);
+如果不存在，就加入。
+
+在这个 hook 里，marker 用来判断对象名、窗口类名、文件路径等是否需要隔离重写。比如 profile 是 powerpoint 时，会加入 ppt、powerpoint、office、mso 等 marker，后面遇到名字包含这些关键词的 mutex、pipe、window class，就会改成带隔离 box 前缀的名字。
+
+** 名字包含这些关键词的 mutex、pipe、window class是啥意思
+意思是：程序会创建一些“系统级命名资源”，这些资源有名字。hook 会检查这些名字里有没有特定关键词，比如 ppt、powerpoint、office、mso。如果有，就认为它可能是 Office/PowerPoint 用来做单实例、进程通信或共享状态的资源，于是把名字改掉，加上隔离箱前缀。
+举例：
+CreateMutexW(nullptr, FALSE, L"Global\\PowerPoint_SingleInstance")
+这个 mutex 名字里有 PowerPoint，hook 后可能变成：
+Local\Iso_PowerPointBox_Global_PowerPoint_SingleInstance
+这样隔离环境里的 PowerPoint 不会和桌面上正常运行的 PowerPoint 抢同一个 mutex。
+pipe 类似，是命名管道，例如：
+\\.\pipe\MicrosoftOfficePowerPointPipe
+名字里有 PowerPoint，hook 会改成隔离专用的 pipe 名。
+window class 是 Windows 窗口类名，例如 PowerPoint 注册窗口类：
+PPTFrameClass
+如果类名里有 PPT，hook 会把它改成隔离专用类名，避免 FindWindow 之类的 API 找到外部 PowerPoint 窗口，从而减少跨实例互相发现、复用、通信的可能。
+简单说：这些关键词是启发式规则，用来识别“可能属于目标应用的共享资源”，然后把它们重命名成当前隔离箱独有的资源。
+* powerpnt.exe, wps.exe 进程隔离对比
+两者都 Hook 的接口
+这些在 WpsIsolationHook 和 IsoPptHook 里都有：
+CreateMutexW
+OpenMutexW
+CreateEventW
+OpenEventW
+CreateSemaphoreW
+OpenSemaphoreW
+CreateFileMappingW
+OpenFileMappingW
+FindWindowW
+FindWindowExW
+CreateProcessW
+注意：CreateProcessW 两边语义不完全一样。
+WpsIsolationHook 里如果 ISOLATION_ENABLE_CHILD_HOOK=1，会对子进程继续注入。
+IsoPptHook 当前代码里是透传/记录，不应该再继续注入子进程。
+只有 WpsIsolationHook Hook 的接口
+WPS 这边额外 Hook 了更多“窗口发现/消息阻断”和 Ex 版本的内核对象 API：
+CreateMutexExW
+CreateEventExW
+CreateSemaphoreExW
+
+FindWindowA
+FindWindowExA
+EnumWindows
+EnumThreadWindows
+
+SendMessageW
+SendMessageA
+SendMessageTimeoutW
+SendMessageTimeoutA
+PostMessageW
+PostMessageA
+这些主要用于阻断 DDE / WM_COPYDATA / 单实例消息，以及隐藏外部 Office 窗口。
+只有 IsoPptHook Hook 的接口
+PowerPoint 这边额外 Hook 了文件、注册表、Temp 路径和窗口类注册/创建：
+CreateFileW
+GetTempPathW
+GetTempPath2W
+
+RegCreateKeyExW
+RegOpenKeyExW
+
+RegisterClassW
+RegisterClassExW
+UnregisterClassW
+CreateWindowExW
+GetClassInfoW
+GetClassInfoExW
+这些主要用于：
+Office/AppData/Temp 路径重定向
+HKCU Office 注册表写入重定向
+改写 PowerPoint/Office 相关窗口 class name，让外部 PowerPoint 找不到沙箱 PowerPoint 的窗口类
+* WpsHookInjector32.exe 和 64位注入对比主要做了什么
+主要区别在“谁来调用目标进程里的 LoadLibraryW”。
+64 位注入路径：
+WordIsolationQt.exe 是 64 位
+目标进程也是 64 位
+直接在主程序里：VirtualAllocEx
+WriteProcessMemory
+GetProcAddress(kernel32, "LoadLibraryW")
+CreateRemoteThread
+
+因为本进程和目标进程同为 64 位，LoadLibraryW 地址和线程入口位数匹配。
+32 位 WPS 路径：
+主程序是 64 位
+WPS 是 32 位
+64 位主程序不能直接拿自己的 64 位 LoadLibraryW 地址给 32 位进程当线程入口
+所以启动 WpsHookInjector32.exe
+WpsHookInjector32.exe 是 32 位进程，它再对 32 位 WPS 做：OpenProcess
+VirtualAllocEx
+WriteProcessMemory
+获取 32 位进程视角下的 LoadLibraryW
+CreateRemoteThread
+
+这样远程线程入口是 32 位地址，能正确加载 WpsIsolationHook32.dll。
+一句话：
+WpsHookInjector32.exe 的作用就是充当“同位数注入器”，专门解决 64 位启动器不能直接向 32 位 WPS 注入 32 位 DLL 的问题。
 * get the address of stubfunction( hookfunc )
 Hook_MessageBoxW: is a custom define function to replace target function
 When a function is compiled, its machine code gets placed somewhere in memory. The function's name decays into a pointer to that first byte of its machine code.

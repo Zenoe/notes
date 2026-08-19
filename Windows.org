@@ -482,3 +482,29 @@ The memory manager uses lazy evaluation not only to bring pages into memory but 
 You can run Process Explorer, press Ctrl+F, and type the filename to see a list of open handles to that file.
 
 You can also use LockHunter
+* job
+JOB_OBJECT_UILIMIT_GLOBALATOMS:
+或 JOB_OBJECT_UILIMIT_HANDLES
+可以复制出沙箱外部，外部复制不进去，自己可以复制
+
+JOB_OBJECT_UILIMIT_HANDLES
+禁止 job 内进程访问 job 外进程的 USER handles，比如 HWND、菜单、hook 相关对象。这不是剪贴板专用限制，但会阻断很多跨进程 UI 交互。它可能影响拖拽、窗口消息、OLE/DDE、某些复杂剪贴板/延迟渲染路径
+
+JOB_OBJECT_UILIMIT_GLOBALATOMS:
+ 像是“关闭一类老式跨进程 USER 通道”
+是 Job Object 的 UI 限制位之一，用来限制 job 内进程访问全局 Atom 表。
+全局 Atom 表是 Win32 USER 子系统提供的一种跨进程字符串标识机制，历史上常被这些机制间接使用：
+DDE 通信
+老式 OLE/剪贴板协作路径
+GlobalAddAtom / GlobalFindAtom / GlobalGetAtomName
+某些窗口消息、类名、共享字符串标识场景
+
+            完全禁止复制粘贴，同一进程都不行
+            JOB_OBJECT_UILIMIT_READCLIPBOARD |
+            JOB_OBJECT_UILIMIT_WRITECLIPBOARD;
+
+            JOB_OBJECT_UILIMIT_EXITWINDOWS
+= 禁止沙箱进程关机/重启/注销宿主
+
+JOB_OBJECT_UILIMIT_SYSTEMPARAMETERS
+= 禁止沙箱进程改宿主桌面/UI 系统参数

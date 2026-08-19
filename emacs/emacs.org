@@ -1,3 +1,8 @@
+* forward/backword
+In Doom Emacs, after jumping to a location via a search, you can go back with:
+C-o (evil's jump-back)
+This is Evil mode's jump list navigation — it takes you to your previous cursor position before the jump. You can keep pressing C-o to go further back, and C-i to go forward again.
+
 * :%! 指令，可以把 buffer 作为 stdin 输入给一个程序，再用那个程序输出的内容替换 buffer，
 比如用 %!jq 来格式化 json，用 %!sort 排序，用 %!clang-format 格式化代码，用 %!xxd 转换 16 进制模式
 % 文件(当前文件) ！(执行)xxx bash
@@ -8,6 +13,8 @@ $ 最后行
 1,100
 ,100
 
+* doom emacs on windows sync env .must syn env on new version
+PS C:\Users\2004l\.emacs.d> bin/doom sync --env
 * M-x list-faces-display shows you all faces WYSIWYG, and gives you links to their doc and to customizing them.
 * Move to opening {	backward-up-list	C-M-u
 Move to matching closing }	up-list	C-M-n

@@ -110,7 +110,6 @@ CUDA_VISIBLE_DEVICES=0,1,2,3,4 llamafactory-cli train examples/train_qlora/ds_lo
 CUDA_VISIBLE_DEVICES=1,2,3,4 nohup python3 -m vllm.entrypoints.openai.api_server --model /home/ruijie/hjm-tmp/Qwen2-1.5B --gpu_memory_utilization 0.15  --max-model-len 65536 --enforce-eager --tensor-parallel-size 4 --served-model-name Qwen2.5-1.5B --port 8802 > log1.5B.txt 2>&1 &
 CUDA_VISIBLE_DEVICES=0,1,2,3 nohup python3 -m vllm.entrypoints.openai.api_server --model /home/ruijie/hjm-tmp/Qwen2-1.5B --gpu_memory_utilization 0.1  --max-model-len 65536 --enforce-eager --tensor-parallel-size 4 --served-model-name Qwen2.5-1.5B --port 8802 > log1.5B.txt 2>&1 &
 
-
 * ollama
 save models in ~/.ollama/models
 diff in format with huggingface or other model hubs
@@ -123,7 +122,6 @@ Hugging Face models come as pure weights — you need to configure loading optio
 vllm serve Qwen/Qwen2.5-1.5B-Instruct --port 18888
 download the models in ~/.cache/huggingface/hub
 need to pip install --upgrade torch torchvision torchaudio
-
 
 CUDA_VISIBLE_DEVICES=5 vllm serve ./models/models--suayptalha--DeepSeek-R1-Distill-Llama-3B/snapshots/451b0224786f8e4b538f225e228b261d1c0b271e --port 18888
 

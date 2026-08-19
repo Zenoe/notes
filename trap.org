@@ -10,3 +10,65 @@ other.cpp #include "logger.h"
 #include <ws2ipdef.h>
 
 �ͻ��������Ϊwindows.h���ܰ�������Щͷ�ļ�֮ǰ
+
+
+* sandboxed chrome hook failed by admin privilege
+
+�Ѿ���һ��������demo,��chrome , ����show in folder�ɹ���
+Ҫ��ͬ��������Ӧ�õ�sandboxDemo �򿪵�chrome��
+
+ֱ��Ӧ��ʧ�ܣ���ʼ���ٸ�����Ƴ�sandboxed chrome �Ľ�������job���Ƴ�vhd�ȡ�
+�����С�
+ֱ��Ӧ����sandboxDemo �򿪵�����chrome,���ǲ��С�
+��Ա�demo �� SandboxDemo ��chrome��ʽ�Ĳ�ͬ������
+����뵽һ����ͬ�ĵط���sandboxDemo ����admin�򿪵�(��Ϊsandboxed chrome ��Ҫ�����������Ҫadmin)����demo����
+����������������ͨȨ�޴� sandboxDemo,��������chrome,����ע������ show in folder
+�Դ�ͻ�ƣ������sandboxDemo ��ɳ��chrome �޷�ע�����ص�����
+
+Ӧ�ô��������feature��ʼ��С,һ�������бȽ�
+
+* word 保存失败
+第二次启动沙箱后启动word出错：
+无法保存您的“自动更正”文件 MSO1033.acl。
+此文件可能是只读文件，或者您无权修改此文件。
+但是这个有时候又不是必现的，比如第三次就没有这个弹框
+但是第三次可能会弹出“内存或磁盘空间不足，保存失败”
+
+消耗大量token始终无法解决
+关键点：找到一个必现的现象
+通过删除vault目录，通过卸载驱动
+
+后来发现另外一个弹框是稳定必现的
+第二次启动沙箱前卸载删除驱动后，打开word 总会出现“内存或磁盘空间不足，保存失败”
+"
+3种测试情况
+1. sandboxdemo 首次打开，安装加载驱动，启动word,编辑保存成功
+关闭sandboxdemo ，卸载删除驱动，再次打开sandboxdemo，安装加载驱动，启动word,编辑保存时内存或磁盘空间不足，保存失败
+
+2.sandboxdemo 首次打开，安装加载驱动，启动word,编辑保存成功
+关闭sandboxdemo，卸载删除驱动同时删除c:\SandboxBoxes,这时就像首次打开一样，启动word,编辑保存成功
+
+3.sandboxdemo 首次打开，安装加载驱动，启动其他非word应用比如notepad,编辑保存成功
+关闭sandboxdemo ，卸载删除驱动，再次打开sandboxdemo，安装加载驱动，启动word,编辑保存成功
+"
+
+通过这个发现把这个弹框问题解决了。
+"无法保存您的“自动更正”文件 MSO1033.acl" 的问题通过卸载删除驱动绕过了
+
+
+* clipboard
+AI写了一套运行的非常好（当时只在chrome,notepad两个沙箱进程测试)
+后来edge, wps进来了，发现剪贴板一团乱，
+
+消耗大量token始终无法解决
+
+另外独立写一个工程隔离启动edge，隔离edge剪贴板是ok的，
+然后融合到原来工程就是各种问题
+
+后来呢，回退到没有clipboard 的时候 b4clip2
+让AI重新搞一套剪贴板隔离，让沙箱维护一个自己的剪贴板管理。然后就好了，edge,notepad,chrome,
+但是 wps还是不行，后来发现它是32位, 要32位injecter
+
+* vhd bitlock 好好的, 合并word保存的驱动逻辑后就坏了
+word 保存是很复杂过程，驱动minifilter专门拉一个分支解决
+后来把这个驱动分支合并到已经有了vhd的主干上，发现word保存又坏了
