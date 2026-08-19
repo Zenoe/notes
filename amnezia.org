@@ -1,0 +1,1751 @@
+* test
+redactVpnConfigLogs = true;
+redactAuthenticationLogs = true;
+kUseLocalVpnConfiguration = false;
+kUseDebugMockResources
+* terminal info
+networkInfo 仅保留真实网卡，排除 WireGuard、VPN、TUN/TAP、Docker、WSL、VMware、Hyper-V、VirtualBox、桥接等虚拟适配器。
+terminalIp 仅从已启用、运行中的真实网卡选择 IPv4，并排除回环与 169.254.x.x 链路本地地址。
+主界面设备网络地址也复用相同筛选规则。
+
+networkInfo 仅上报 Windows 标记为 HardwareInterface 的网卡。
+VirtualBox、WireGuard、VPN、Docker、WSL、Hyper-V 等虚拟网卡均被排除，即使被用户重命名。
+蓝牙适配器明确排除。
+terminalIp 只会从该真实网卡集合中取得。
+
+* 网络延迟计算
+网络延迟计算过程：
+客户端发起 GET /api/health 请求前记录起始时间 T_start。
+请求经过 DNS、TCP、TLS 建连并发送到网关。
+网关返回健康检查响应。
+客户端收到完整响应后记录结束时间 T_end。
+计算：
+网络延迟 = T_end - T_start
+单位为毫秒，最终显示为：
+
+单个客户端每 30 秒请求一次，负担很小；但客户端规模大时需要按总量评估：
+1000 台：约 33 次请求/秒
+10000 台：约 333 次请求/秒
+/api/health 是轻量接口，通常可以承受，但建议生产环境调整为：
+正常状态：60 秒一次
+网络异常：5～10 秒重试，逐步退避
+增加随机抖动，避免所有客户端整点同时请求
+只在主界面/VPN 已连接时探测
+当前 30 秒适合测试阶段；如果预计客户端超过几千台，建议改为 60 秒并增加请求抖动。
+
+* requirements
+** 记住登录状态
+目前没有实际处理。
+现状是：
+checkbox 只绑定了 QML 内存变量 rememberLogin，重启客户端后会丢失。
+登录请求未携带“记住登录状态”字段。
+成功后仅在内存保存 access_token，关闭客户端即失效。
+用户名、密码均未保存；尤其密码不应直接持久化。
+正确做法是：勾选后持久化“用户名 + 服务端签发的可刷新令牌/长期会话令牌”到系统安全存储（Windows Credential Manager、macOS Keychain、Linux Secret Service），下次启动用令牌静默登录。不能保存明文密码。
+是否能实现还取决于服务端登录响应是否提供 refresh_token / rememberMeToken 一类长期凭据；当前代码只读取 access_token。
+
+** 客户端查运营商通常要把网关 IP 发给第三方 IP 地理位置服务，存在几个问题：
+私有地址（如 192.168.x.x、10.x.x.x）根本没有公开运营商信息。
+公网 IP 的归属数据库可能过期或不准确，结果不稳定。
+引入第三方网络依赖：断网、超时或服务限流会影响界面。
+会泄露用户正在连接的网关地址和使用时间，零信任客户端里不太合适。
+同一网关可能部署在云厂商、专线或企业内网，“运营商”未必有业务意义。
+* UI
+** color
+主色 产品主色调、背景 #6DAFE9
+主色 按钮、操作性文字 #0B79DA
+
+字体颜色
+成功 成功提示、按钮激活提交 #15AA12
+警示 信息告警、提示 #FFC949
+错误 错误提示、错误、强制提示 #FF362A
+
+凸显、特殊数据颜色 #020F5E
+背景色,模块色 #F3F8FD
+一级文字,标题、正文 #2F2F2F
+二级文字 #595959
+三级文字 #828282
+
+不可选择颜色,用于不能操作的颜色 #D5D5D5
+分割线,按钮边框 #EAEAEA
+
+* test
+cmake -S tests -B out/build/unit-tests `
+  -DCMAKE_PREFIX_PATH=<Qt桌面套件路径>
+
+cmake --build out/build/unit-tests
+cmake --build out/build/unit-tests --config Debug
+ctest --test-dir out/build/unit-tests -C Debug --output-on-failure
+
+run 另一个测试 unit.core.protocol_metadata
+ctest --test-dir out/build/unit-tests -C Debug `
+  -R "^unit\.core\.protocol_metadata$" `
+  --output-on-failure
+
+
+* code reading
+client/main.cpp
+  → amneziaApplication.cpp
+  → coreController.cpp
+  → connectionController.cpp
+  → vpnConnection.cpp
+  → vpnProtocol.cpp
+  → wireGuardProtocol.cpp
+  → localsocketcontroller.cpp
+  → service/server/localserver.cpp
+  → service/server/ipcserver.cpp
+  → client/daemon/daemon.cpp
+  → platforms/*/daemon/*
+** 当前有两套页面跳转机制：
+1. 普通设置/主页等业务页面
+由 `PageController` 控制，QML 调用：
+
+PageController.goToPage(PageEnum.PageSettings)
+
+页面枚举定义在 `client/ui/controllers/qml/pageController.h`，实际页面栈和导航逻辑在 `PageController` / `main2.qml` 中。
+
+2. SPA → 登录 → VPN 连接 → 主界面
+不是 `PageController` 跳转，而是 `main2.qml` 中多个 `Loader` 根据状态自动切换：
+
+SpaController / AuthController / PortalController
+
+核心状态关系是：
+
+AuthController.active = false
+    → PageSpa.qml
+
+AuthController.active = true
+且 AuthController.authenticated = false
+    → PageAuthentication.qml
+
+AuthController.authenticated = true
+且 PortalController.connected = false
+    → PagePortalConnecting.qml
+
+AuthController.authenticated = true
+且 PortalController.connected = true
+    → PagePortalMain.qml
+
+也就是说，SPA 成功后 `configureGateway()` 设置 `AuthController.active=true`，界面自动从 SPA 页切到登录页；登录成功设置 `authenticated=true`，自动进入 VPN 连接页；WireGuard 连接成功设置 `PortalController.connected=true`，自动显示主界面。
+
+* todo
+终端是否启用文件共享服务
+终端是否开启系统防火墙
+终端是否启用远程桌面服务
+
+
+vpn 连接长时间超时退出
+虚拟网卡禁用，关闭wifi 都会导致 vpn 一直停在正在连接状态
+
+检测服务是否正常
+清理服务，配置，虚拟网卡工具
+
+短信认证
+工作台资源管理
+日志采集
+
+* xxxUiController
+xxxUiController 可以简单理解为：
+给 QML 界面使用的控制器，负责把用户操作转交给真正的业务 Controller，并把业务状态转换成界面能显示的状态。
+
+QML 页面
+   ↓
+xxxUiController
+   ↓
+xxxController
+   ↓
+Repository / VpnConnection / Service
+例如连接功能：
+QML 点击连接按钮
+   ↓
+ConnectionUiController::toggleConnection()
+   ↓
+ConnectionController::openConnection()
+   ↓
+VpnConnection::connectToVpn()
+它主要做三件事：
+暴露 QML 可调用的方法，例如 toggleConnection()、setDefaultServer()。
+暴露界面属性，例如 isConnected、connectionStateText。
+接收业务层信号，转换成 UI 更新信号，例如刷新列表、显示错误、跳转页面。
+以 ConnectionUiController 为例：
+ConnectionController 负责真正建立 VPN 连接；
+ConnectionUiController 负责维护 isConnected、isConnectionInProgress、connectionStateText；
+QML 只需要调用 ConnectionController.toggleConnection()。
+
+* connectionController
+QML 点击连接
+    ↓
+ConnectionUiController::toggleConnection()
+    ↓
+ConnectionController::isConnectionSupported()
+    ↓
+ConnectionUiController::prepareConfig()
+    ↓
+ConnectionUiController::openConnection()
+    ↓
+ConnectionController::prepareConnection()
+    ↓
+ConnectionController::createConnectionConfiguration()
+    ↓
+ConnectionController::openConnection()
+    ↓
+VpnConnection::connectToVpn()
+
+* import conf process
+.conf 文件
+   ↓ 导入时解析
+QJsonObject 统一配置
+   ↓ addServer()
+SecureServersRepository 内存缓存
+   ↓ syncToStorage()
+SecureQSettings 持久化
+   ↓ 下次启动 loadFromStorage()
+m_serversRepository 读取
+1. 导入时：先解析 .conf
+入口通常是：
+ImportUiController::extractConfigFromFile()
+    ↓
+ImportController::extractConfigFromData()
+见：
+[importUiController.cpp (line 34)](C:/Users/2004l/source/repos/amnezia-client/client/ui/controllers/importUiController.cpp:34)
+[importController.cpp (line 71)](C:/Users/2004l/source/repos/amnezia-client/client/core/controllers/selfhosted/importController.cpp:71)
+extractConfigFromData() 会先判断配置类型：
+configType = checkConfigFormat(config);
+如果是 WireGuard 或 AmneziaWG：
+result.config = extractWireGuardConfig(...);
+如果是 Amnezia 自有 JSON 配置：
+result.config =
+    QJsonDocument::fromJson(config.toUtf8()).object();
+也就是说，.conf 文件本身可能是：
+WireGuard native config；
+AmneziaWG native config；
+Amnezia JSON 配置；
+Base64 / 压缩后的配置。
+导入代码会先把它们解析成统一的 QJsonObject。
+2. 导入完成后：写入 Repository
+真正保存的位置：
+[importController.cpp (line 281)](C:/Users/2004l/source/repos/amnezia-client/client/core/controllers/selfhosted/importController.cpp:281)
+m_serversRepository->addServer(
+    QString(),
+    config,
+    serverConfigUtils::configTypeFromJson(config)
+);
+此时传入的已经不是原始 .conf 文本，而是解析后的 JSON 配置。
+例如 WireGuard 配置会被包装成类似：
+{
+    "hostName": "...",
+    "containers": [
+        {
+            "container": "wireguard",
+            "wireguard": {
+                "lastConfig": "...",
+                "clientConfig": {
+                    "config": "[Interface]\nPrivateKey=..."
+                }
+            }
+        }
+    ]
+}
+具体字段取决于 extractWireGuardConfig() 和配置模型。
+3. Repository 保存到哪里
+[secureServersRepository.cpp (line 218)](C:/Users/2004l/source/repos/amnezia-client/client/core/repositories/secureServersRepository.cpp:218)
+m_serverJsonById.insert(
+    id,
+    embedStorageServerId(id, strippedJson)
+);
+
+m_orderedServerIds.append(id);
+syncToStorage();
+syncToStorage() 将服务器 JSON 数组写入：
+setValue(
+    "Servers/serversList",
+    QJsonDocument(serversArray).toJson()
+);
+也就是说，服务器配置最终保存到：
+SecureQSettings
+    key: Servers/serversList
+不是继续依赖原始 .conf 文件。
+4. CoreController 启动时重新加载
+CoreController 初始化：
+m_serversRepository =
+    new SecureServersRepository(m_settings, this);
+见 [coreController.cpp (line 114)](C:/Users/2004l/source/repos/amnezia-client/client/core/controllers/coreController.cpp:114)。
+Repository 构造函数中：
+loadFromStorage();
+见 [secureServersRepository.cpp (line 77)](C:/Users/2004l/source/repos/amnezia-client/client/core/repositories/secureServersRepository.cpp:77)。
+loadFromStorage() 从：
+Servers/serversList
+读取 JSON，然后放进：
+QHash<QString, QJsonObject> m_serverJsonById;
+所以后续 ConnectionController 调用：
+m_serversRepository->nativeConfig(serverId);
+m_serversRepository->selfHostedAdminConfig(serverId);
+m_serversRepository->apiV2Config(serverId);
+实际读取的是：
+SecureQSettings 中保存的 JSON
+    ↓
+m_serverJsonById
+    ↓
+对应 Config 类的 fromJson()
+例如：
+[secureServersRepository.cpp (line 338)](C:/Users/2004l/source/repos/amnezia-client/client/core/repositories/secureServersRepository.cpp:338)
+return NativeServerConfig::fromJson(strippedJson);
+5. ConnectionController 读取的不是原始文件
+例如：
+const auto cfg =
+    m_serversRepository->nativeConfig(serverId);
+它的内部逻辑是：
+根据 serverId 找 JSON
+    ↓
+判断 ConfigType 是否是 Native
+    ↓
+NativeServerConfig::fromJson(json)
+    ↓
+返回结构化配置对象
+因此 ConnectionController 看到的是：
+NativeServerConfig
+SelfHostedAdminServerConfig
+SelfHostedUserServerConfig
+ApiV2ServerConfig
+而不是文件路径，也不是原始文本。
+6. 原始 .conf 内容还在不在？
+通常还在，但已经嵌入到结构化 JSON 的字段中。
+例如 WireGuard native 配置一般会作为字符串保存：
+ProtocolConfig::nativeConfig()
+对应：
+ProtocolConfig
+    └── nativeConfig
+          └── 原始 WireGuard 配置文本
+之后 ConnectionController::createConnectionConfiguration() 会取出这些结构化配置，再经过：
+ConfiguratorBase::processConfigWithLocalSettings()
+重新处理 DNS、分流等本地设置，生成最终给 VPN 服务使用的 JSON。
+最终结论
+你的理解基本正确，但准确说法是：
+导入 .conf 时，程序先解析文件内容并转换成统一的 JSON 配置模型；然后由 SecureServersRepository 保存到 SecureQSettings。以后 ConnectionController 获取服务器配置时，读取的是 Repository 中持久化的 JSON，并通过 xxxConfig::fromJson() 转成结构化配置对象，而不是重新打开原始 .conf 文件。
+
+简化成：
+.conf
+  ↓
+ImportController 解析
+  ↓
+QJsonObject
+  ↓
+SecureServersRepository::addServer()
+  ↓
+SecureQSettings
+  ↓
+ConnectionController
+  ↓
+NativeServerConfig / SelfHosted...Config
+  ↓
+生成最终 VPN 配置
+
+* mozilla
+是项目复用/改造的一套 Mozilla VPN/WireGuard 后端抽象。它的作用是把“VPN 控制逻辑”和具体操作系统实现隔离开。
+这个项目的 VPN 连接并不是 GUI 直接操作网卡，而是：
+WireguardProtocol
+    ↓
+LocalSocketController
+    ↓
+本地 daemon socket
+    ↓
+WindowsDaemon / LinuxDaemon / MacOSDaemon
+    ↓
+系统网卡、路由、DNS、防火墙
+mozilla/ 主要负责中间这一层。
+主要模块
+** controllerimpl.h
+定义 VPN 后端控制器的统一接口，例如：
+初始化；
+激活 VPN；
+停止 VPN；
+查询状态；
+获取日志；
+接收连接成功、断开、错误信号。
+WireguardProtocol 只依赖这个抽象接口，不需要知道具体 daemon 的实现细节。
+localsocketcontroller.*
+这是当前桌面客户端实际使用最多的部分。
+它通过本地 socket 连接系统 daemon，并发送 JSON 命令：
+{
+  "type": "activate",
+  "privateKey": "...",
+  "serverPublicKey": "...",
+  "allowedIPAddressRanges": []
+}
+支持：
+activate
+deactivate
+status
+logs
+cleanlogs
+对应代码：
+[`client/mozilla/localsocketcontroller.cpp`](C:\\Users\\2004l\\source\\repos\\amnezia-client\\client\\mozilla\\localsocketcontroller.cpp)
+被这里使用：
+[`client/core/protocols/wireGuardProtocol.cpp`](C:\\Users\\2004l\\source\\repos\\amnezia-client\\client\\core\\protocols\\wireGuardProtocol.cpp)
+** networkwatcher.*
+统一封装网络变化检测：
+    Wi-Fi 切换；
+    网卡变化；
+    系统休眠/唤醒；
+    网络恢复。
+
+底层根据平台选择：
+    Windows network watcher；
+    Linux network watcher；
+    macOS network watcher；
+    Android/iOS watcher；
+    Dummy watcher。
+系统服务启动时会创建它：
+m_networkWatcher.initialize();
+connect(&m_networkWatcher,
+        &NetworkWatcher::networkChanged,
+        &m_ipcServer,
+        &IpcServer::networkChanged);
+
+网络变化随后通过 IPC 通知客户端重新连接。
+** pingsender.*、pinghelper.*
+用于检测 VPN 通道或网络路径是否可用。
+不同平台实现不同：
+Linux raw socket；
+Windows ping；
+macOS ping；
+DNS fallback ping。
+
+PingHelper 被系统服务使用，用于网络检测和连接状态判断。
+** shared/
+通用基础类型：
+IPAddress：IP 地址解析和比较；
+LeakDetector：调试内存泄漏检测；
+SignalHandler：Unix 信号处理；
+日志级别定义。
+** models/server.*
+表示 WireGuard backend 使用的服务器或连接数据模型。
+
+** 为什么不直接放在 core/ 或 daemon/？
+因为它承担的是“跨平台后端抽象”角色：
+core/
+  关注业务：服务器、配置、订阅、连接流程
+
+mozilla/
+  关注 VPN backend：连接控制、网络监测、socket 协议、ping
+
+daemon/
+  关注具体系统操作：网卡、路由、DNS、防火墙
+
+platforms/
+  提供 Windows/Linux/macOS 的实现
+
+这样上层的 WireguardProtocol 不需要写大量平台判断。
+
+** 它和 client/daemon/ 的区别
+两者容易混淆：
+目录	主要职责
+client/mozilla/	VPN 后端控制器、网络监听、socket 协议、ping
+client/daemon/	daemon 基类、JSON 配置解析、连接生命周期
+client/platforms/*/daemon/	Windows/Linux/macOS 的具体网卡、路由、DNS实现
+service/server/	运行高权限服务并提供 IPC
+
+完整调用链：
+QML
+ → ConnectionController
+ → VpnConnection
+ → WireguardProtocol
+ → LocalSocketController
+ → daemon.socket
+ → Daemon
+ → PlatformDaemon
+ → WireGuard interface
+
+** 能不能删除？
+不能直接删除。
+至少这些功能依赖它：
+桌面 WireGuard/AmneziaWG 连接；
+daemon socket 通信；
+网络变化重连；
+系统唤醒检测；
+Ping 和网络可达性检测；
+服务端的 NetworkWatcher 和 PingHelper。
+如果要替换，需要同时重写：
+ControllerImpl 抽象；
+LocalSocketController；
+NetworkWatcher；
+PingSender/PingHelper；
+WireguardProtocol 的调用方式；
+service 端对应的事件和 socket 协议。
+所以，mozilla/ 可以理解为：
+从 Mozilla VPN/WireGuard 生态继承而来的跨平台 VPN 后端基础层，负责“如何控制和监测 VPN”，而不是负责业务 UI 或具体操作系统网卡实现。
+
+* build
+deploy\build.bat --installer wix
+C:\Users\2004l\source\repos\amnezia-client> .\deploy\build.bat
+** garbled char: chcp.com 65001 in cmd to change encoding to be utf8
+** build err:
+C:\Users\2004l\.conan2\p\b\openvfecda7e6e0317\b\src\openvpnmsica\openvpnmsica.c(1,1): error C2220: 以下警告被视为错误 [C:\Users\2004l\.conan2\p\b\openvfecda7e6e0317\b\build\src\openvpnmsica\openvpnmsica.vcxproj]
+C:\Users\2004l\.conan2\p\b\openvfecda7e6e0317\b\src\openvpnmsica\openvpnmsica.c(1,1): warning C4819: 该文件包含不能在当前代码页(936)中表示的字符。请将该文件保存为 Unicode 格式以防止数据丢失 [C:\Users\2004l\.conan2\p\b\openvfecda7e6e0317\b\build\src\openvpnmsica\openvpnmsica.vcxproj]
+
+explain: The MSVC compiler is treating a Unicode character warning as an error in openvpnmsica.c because your system uses code page 936 (GBK/Chinese Simplified).
+
+sol: Create a Conan profile override
+Create or edit C:\Users\2004l\.conan2\profiles\default and add compiler flags:
+ini[settings]
+...
+
+[conf]
+tools.build:cflags=["/utf-8"]
+tools.build:cxxflags=["/utf-8"]
+
+Option 2: Set environment variable before building (quickest)
+cmdset CFLAGS=/utf-8
+set CXXFLAGS=/utf-8
+cmake --build . --config Release
+Or in PowerShell:
+powershell$env:CFLAGS="/utf-8"
+$env:CXXFLAGS="/utf-8"
+cmake --build . --config Release
+
+
+*** install Qt6RemoteObjects Core5Compat
+MaintenanceTool.exe choose Add or remove components is disabled（update itself if Add or remove components is disabled)
+Navigate to your Qt version: check Qt 5 Compatibility module, Qt Remote Objects
+
+*** CMake Error at client/cmake/3rdparty.cmake:14 (add_subdirectory)
+git submodule update --init --recursive
+
+* AmneziaVPN-service
+** 创建服务
+sc.exe create AmneziaVPN-service `
+  binPath= '"C:\Users\2004l\source\repos\amnezia-client\out\build\release\service\server\AmneziaVPN-service.exe"' `
+  start= demand `
+  obj= LocalSystem `
+  DisplayName= "AmneziaVPN Tunnel Service"
+
+
+sc.exe create AmneziaVPN-service `
+  binPath= '"C:\Users\2004l\source\repos\amnezia-client\out\build\X64-Debug\service\server\AmneziaVPN-service.exe"' `
+  start= demand `
+  obj= LocalSystem `
+  DisplayName= "AmneziaVPN Tunnel Service"
+** 启动服务失败
+ sc.exe start AmneziaVPN-service 启动失败，1053，因为确实QT依赖
+ 把 Qt 所需 DLL 复制到 exe 同目录，例如 Qt6Core.dll、Qt6Network.dll；
+复制 Qt 插件目录，例如 platforms；
+--compiler-runtime 会复制 MSVC 运行库 DLL。
+
+** 使用windeployqt.exe 部署 AmneziaVPN-service.exe
+
+  $exe = "C:\Users\2004l\source\repos\amnezia-client\out\build\release\service\server\AmneziaVPN-service.exe"
+& "D:\Qt\6.10.3\msvc2022_64\bin\windeployqt.exe" `
+  --release `
+  --compiler-runtime `
+  $exe
+
+
+  $exe = "C:\Users\2004l\source\repos\amnezia-client\deploy\build\service\server\Release\AmneziaVPN-service.exe"
+& "C:\Qt\6.x.x\msvc2022_64\bin\windeployqt.exe" `
+  --release `
+  --compiler-runtime `
+  $exe
+* crop 如何验证已经删除了那些东西呢
+在界面里进入“服务器设置/添加容器”
+现在协议列表应只剩：
+WireGuard
+AmneziaWG / AWG
+AWG2（如果该平台显示）
+原先约定保留的辅助服务，如 DNS、SFTP、SOCKS5、MTProxy、Telemt
+OpenVPN、XRay、IKEv2、IPsec、Tor 等不应再出现在新建容器列表中。
+查看编译产物依赖
+Windows 构建的 Conan 依赖现在只有：
+awg-windows
+win-split-tunnel
+wintun
+libssh
+openssl
+zlib
+不再有 OpenVPN、XRay、tun2socks、TAP 相关依赖。
+查看源码文件是否还存在
+执行：
+rg --files client recipes service |
+  rg -i "openvpn|xray|ikev2|ipsec|tun2socks|vless|vmess|trojan|shadowsocks"
+协议实现文件已经没有输出。当前扫描中看到的旧协议文字主要来自 client/translations/*.ts，这是历史翻译缓存，不代表功能仍被编译进去。
+
+* deploy
+deploy\build.bat --installer wix --msi-only
+
+CPACK_WIX_UI_DIALOG（欢迎页/完成页左侧背景）要求 493 × 312 的 BMP；CPACK_WIX_UI_BANNER（其他步骤顶部横幅）要求 493 × 58 的 BMP。
+
+正常安装发布的版本不会自动弹出 Console 窗口。
+当前 Windows 构建已明确使用：
+/SUBSYSTEM:WINDOWS /ENTRY:mainCRTStartup
+见 [client/CMakeLists.txt (line 151)](C:/Users/2004l/source/repos/caelispect/client/CMakeLists.txt:151)。因此双击安装后的客户端只显示 GUI。
+但如果从 cmd、PowerShell 或 IDE 启动，程序仍可能继承该终端的标准输出，日志就会显示在那个终端里；此时 UTF-8 设置仍能避免乱码。没有控制台时，SetConsoleOutputCP(CP_UTF8) 不会创建新的窗口，保留它是安全的。o
+
+** quick build reuse msi
+cmake -D "CPACK_CONFIG=$((Resolve-Path deploy/build/CPackConfig.cmake).Path)" `
+      -D "PROJECT_DIR=$((Resolve-Path .).Path)" `
+      -P cmake/build_wix_bundle.cmake
+
+      它复用已经生成好的 MSI： deploy/build/天鉴_V1.0.R26M08U03_windows_x64.msi
+只把 MSI、背景图、主题 XML 和图标重新打进 EXE。
+** installer wix 时出错
+Error copying directory from "C:/Users/2004l/.conan2/p/win-s45e3b02b699e7/p/bin" to "C:/Users/2004l/source/repos/amnezia-client/deploy/build/service/server
+  /Release".
+
+ 原因： Release/mullvad-split-tunnel.sys被占用无法覆盖，用Handle.exe 查找无果。后面gemini 说
+ 可能是资源管理器 (Explorer.exe) 自身锁死： 尤其是大文件或多媒体文件，Windows 试图生成缩略图或预览时卡死。可以在任务管理器中找到“Windows 资源管理器”，右键选择重新启动。
+
+** 需要 wix
+deploy\build.bat --installer wix needs:
+
+install wix:
+    dotnet tool install --global wix // 收费
+    dotnet tool install --global wix --version 4.0.5
+    wix extension add WixToolset.UI.wixext  // cann't be found
+    wix extension list
+
+    wix extension remove WixToolset.UI.wixext
+
+    wix extension add --global WixToolset.UI.wixext/4.0.5   // needs global!!!!
+check:
+    where.exe wix
+    wix extension list --global
+    dotnet tool uninstall wix
+
+* spa
+m_socket.connectToHost(m_config.gatewayHost, m_config.gatewayPort);
+Qt 的 QUdpSocket 会通过系统 DNS 自动解析域名。
+当前限制：
+SPA UDP 端口固定为 16888
+域名必须有有效的 A 或 AAAA 记录
+服务端必须开放 UDP 16888
+
+SPA 是“隐藏入口/临时放行”机制，不是完整零信任体系。
+零信任的主体是：身份认证、设备身份、资源级策略、短会话凭证、持续授权与审计。
+** 过程
+当前 SPA 连接过程的界面提示如下：
+
+1. 输入校验失败
+   - `请输入零信任地址`
+   - `零信任地址格式无效，请输入域名或 IP 地址`
+   - `SPA UDP 端口固定为 16888，请只输入地址`
+
+2. 开始连接
+   - `正在校验设备身份…"`
+
+3. UDP 请求与重试
+   - `正在发送 SPA 请求（1/3）…`
+   - `正在发送 SPA 请求（2/3）…`
+   - `正在发送 SPA 请求（3/3）…`
+
+4. 成功
+   - `正在连接零信任安全网关…`
+   - 按钮文字：`正在进入登录服务…`
+
+5. 失败
+   - `SPA 请求失败：{具体原因}`
+   例如超时、服务端拒绝、响应验签失败、响应格式错误等。
+
+6. 取消 / 重试异常
+   - `SPA 请求已取消`
+   - `没有可重试的零信任地址`
+
+7. 初始化或环境检查（自动连接场景）
+   - `正在检查环境安全…`
+   - `环境安全检查完成，正在进入登录…`
+   - `环境安全检查未完成，正在进入登录…`
+   - `SPA 模块初始化失败`
+
+对应实现在 [spaUiController.cpp](C:/Users/2004l/source/repos/caelispect/client/spa/src/spaUiController.cpp)。
+** SPA 应保护：
+Gateway 的 SSH、堡垒机、Kubernetes API、数据库运维入口
+自托管控制面的管理员入口
+紧急修复的 Break-glass 通道
+旧式、静态公网 WireGuard 网关（如果你仍保留这一类网关）
+** SPA 不应替代：
+OIDC/SSO 与 MFA
+用户、设备、资源的授权策略
+WireGuard 密钥轮换
+Gateway 侧的访问控制和审计
+Kill Switch、DNS/IPv6 防泄漏
+** 如果你确实需要为传统 WireGuard 网关加 SPA，可按下面实现：
+网关默认 DROP，不直接暴露 SSH 和管理端口。
+SPA 验证服务校验单包中的签名/加密、时间窗、jti 重放保护、设备状态和授权范围。
+验证通过后，向 nftables 动态写入一个短 TTL 放行规则。
+TTL 建议 30–60 秒；只放行指定源地址到指定端口。
+放行后仍要经过 WireGuard 或 SSH 的正常身份认证与资源策略。
+所有放行、拒绝、超时与重放事件写入审计系统。
+** ticket
+是 SPA 服务端返回的。
+客户端先向 SPA 的 UDP 服务请求登录入口；成功响应里的 spaTicket 会作为 X-SPA-Ticket HTTP 请求头发送给登录网关。
+它的作用是证明：
+客户端已通过 SPA 零信任准入；
+当前客户端被允许访问该登录网关；
+请求与本次 SPA 响应关联，避免未经过 SPA 的客户端直接访问登录接口。
+按你给的协议，它有效期 60 秒且单次使用。服务端因此需要校验 ticket 的签名/状态、是否过期、是否已使用，以及是否与请求的网关和客户端身份匹配。
+客户端请求登录网关的第一个“受 SPA 保护”的 HTTP 接口时，在请求头带上
+X-SPA-Ticket: {spaTicket}
+网关验证通过后，ticket 立即作废；后续认证请求应依赖网关建立的预登录会话（通常是 Cookie 或服务端 session），不应重复使用该 ticket。
+用户登录成功后，改用 Authorization: Bearer {access_token} 访问资源、注销等认证接口。
+
+/auth/external/providers 是 SPA 成功后的第一个网关请求，因此它会携带并消费 ticket。若网关没有在该响应中建立预登录会话，后续 /auth/captcha、/auth/login 就会报 ticket 无效
+
+* login
+账号密码登录当前会出现的提示如下。
+
+| 阶段 | 界面提示 |
+|---|---|
+| 登录前校验 | `请输入工号或用户名`、`请输入密码`、`未选择本地账号认证方式` |
+| 验证码校验 | `请输入验证码`、`验证码与当前认证方式不匹配，已刷新验证码`、`验证码服务返回的数据不完整` |
+| 验证码错误/过期 | `验证码错误`、`验证码已过期`；随后自动刷新验证码 |
+| 点击登录 | 按钮变为 `登录中…`；控制器内部状态为 `正在登录…`，但当前 UI 不显示该 info 文案 |
+| 密码加密 / 设备标识 | 加密组件返回的具体错误；或 `无法获取设备唯一标识` |
+| 网络请求失败 | `登录请求失败，请检查网络连接后重试` |
+| TLS 证书失败 | `登录网关证书为自签名证书，且证书不包含当前访问地址`、`登录网关证书不包含当前访问地址`、`登录网关证书不受信任` |
+| 服务端业务拒绝 | `请求失败：{服务端 msg/message}`，例如 `请求失败：用户名或密码错误` |
+| 非法响应 | `网关返回了无效的 JSON 响应` |
+| SPA ticket 失效 | `SPA ticket 已失效，正在重新获取 ticket，成功后将自动登录…`；成功后 `已获取新的 SPA ticket，正在自动登录…`；失败后 `重新获取 SPA ticket 失败：{原因}` |
+| 登录响应缺少 token | `登录响应无token` |
+| 成功 | `登录成功`，随后进入 VPN 配置获取与隧道连接流程 |
+
+登录后可能进入的附加认证分支：
+
+| 分支 | 提示 |
+|---|---|
+| 强制修改密码 | 服务端 `password_change_reason`；未提供时为 `当前密码必须修改后才能继续登录` |
+| 终端激活 | `当前终端需要激活，请输入授权码`、`正在激活终端…`、`登录响应缺少终端激活令牌，请重新登录`、`终端激活响应缺少访问令牌，请重新登录` |
+| MFA 二次认证 | 服务端 `mfa_message`；未提供时为 `账号密码验证成功，请完成二次认证`，之后有 `正在获取二次认证信息…`、`请输入二次认证验证码`、`正在完成二次认证…`、`二次认证失败，请重新登录：{原因}` |
+
+实现位置主要在 [authenticationController.cpp](C:/Users/2004l/source/repos/caelispect/client/authentication/src/authenticationController.cpp:737)，登录页展示规则在 [PageAuthentication.qml](C:/Users/2004l/source/repos/caelispect/client/ui/qml/Pages2/PageAuthentication.qml:574)。
+
+* tunnel
+连接隧道阶段，界面会按如下顺序显示提示：
+
+| 阶段 | 界面提示 |
+|---|---|
+| 账号登录成功 | `身份认证成功，正在获取 零信任 配置…` |
+| VPN 配置已获取并解析 | `零信任 配置已就绪，正在建立安全隧道…` |
+| 创建 WireGuard 虚拟网卡 | `正在准备虚拟网卡…` |
+| 与 VPN 服务端建立连接 | `正在建立零信任安全连接…` |
+| 隧道建立成功 | `零信任安全连接已建立`，随后进入主界面 |
+| 网络切换、断网恢复 | `网络发生变化，正在重新连接…` |
+| 用户点击重试 | `正在重新建立安全隧道…` |
+
+失败提示：
+
+| 场景 | 状态提示 | 红色错误原因 |
+|---|---|---|
+| 本地测试配置无法读取 | `连接失败` | `无法读取内置配置` |
+| 登录态无效 | `建立零信任安全连接失败，请检查网络环境，或稍后重试` | `登录状态无效，无法获取配置` |
+| 网关配置接口失败 | 同上 | 服务端 `msg`；否则 `零信任配置获取失败：{网络原因}`  |
+| 网关配置字段不完整 | 同上 | `零信任配置缺少不完整` |
+| WireGuard 启动失败 | 同上 | `启动 零信任 失败（错误码 {code}）` |
+| 隧道运行中报错 | 同上 | `安全隧道连接失败，请检查配置和本地隧道服务` |
+| 非主动断开 | `安全隧道连接已断开` | 无额外错误原因 |
+
+连接页会持续展示状态文字；处于连接中时显示动态等待动画，失败时显示红色错误和“重试”按钮。实现集中在 [portalController.cpp](C:/Users/2004l/source/repos/caelispect/client/portal/portalController.cpp:617) 和 [PagePortalConnecting.qml](C:/Users/2004l/source/repos/caelispect/client/ui/qml/Pages2/PagePortalConnecting.qml:29)。
+* cmake --build ... --config RelWithDebInfo
+大概就是把 deploy/build.bat 里所有硬编码的 Release 改成 RelWithDebInfo，尤其是这两类位置：
+cmake ... -DCMAKE_BUILD_TYPE=Release ...
+cmake --build ... --config Release
+改为：
+cmake ... -DCMAKE_BUILD_TYPE=RelWithDebInfo ...
+cmake --build ... --config RelWithDebInfo
+如果你是直接命令行构建，也可以不改脚本，手动执行类似：
+cmake --build build --config RelWithDebInfo
+注意：Visual Studio / MSBuild 这种多配置生成器，真正决定输出的是：
+--config RelWithDebInfo
+CMAKE_BUILD_TYPE 对 VS 生成器通常不是关键，但一起改掉更稳，避免脚本里其他逻辑继续按 Release 找路径。
+* authorization
+客户端 App
+  -> OIDC/SSO/MFA 登录
+  -> 控制平面鉴权/策略
+  -> 下发 WireGuard peer 配置
+  -> 建立隧道
+
+* AppSettingsRepository
+SecureServersRepository
+    管服务器、协议、容器、VPN 配置
+
+SecureAppSettingsRepository
+    管应用设置、DNS、分流、开关、网关环境、本机状态
+
+    主要配置类型如下。
+1. 语言和 UI 状态
+包括：
+getAppLanguage()
+setAppLanguage()
+isHomeAdLabelVisible()
+disableHomeAdLabel()
+isPremV1MigrationReminderActive()
+disablePremV1MigrationReminder()
+例如语言变化会发 appLanguageChanged，然后 UI 层更新语言。
+2. DNS 设置
+包括：
+useAmneziaDns()
+setUseAmneziaDns()
+
+primaryDns()
+setPrimaryDns()
+
+secondaryDns()
+setSecondaryDns()
+
+getAllowedDnsServers()
+setAllowedDnsServers()
+这些会影响安装/生成服务器配置，比如 InstallController 会读取 primaryDns()、secondaryDns()。
+3. IP 分流配置
+包括：
+routeMode()
+setRouteMode()
+
+vpnSites()
+setVpnSites()
+addVpnSite()
+addVpnSites()
+removeVpnSite()
+removeAllVpnSites()
+
+isSitesSplitTunnelingEnabled()
+setSitesSplitTunnelingEnabled()
+也就是按站点/IP 的 split tunneling 配置。
+4. 应用分流配置
+包括：
+appsRouteMode()
+setAppsRouteMode()
+
+vpnApps()
+setVpnApps()
+
+isAppsSplitTunnelingEnabled()
+setAppsSplitTunnelingEnabled()
+这是按应用程序做分流的配置，比如哪些 App 走 VPN、哪些不走。
+5. 连接和启动行为
+包括：
+isKillSwitchEnabled()
+setKillSwitchEnabled()
+
+isStrictKillSwitchEnabled()
+setStrictKillSwitchEnabled()
+
+isAutoConnect()
+setAutoConnect()
+
+isStartMinimized()
+setStartMinimized()
+这类配置会被 ConnectionController、VpnConnection、SettingsController 使用。
+6. 截图、日志、通知
+包括：
+isScreenshotsEnabled()
+setScreenshotsEnabled()
+
+isNewsNotifications()
+setNewsNotifications()
+
+isSaveLogs()
+setSaveLogs()
+
+getLogEnableDate()
+setLogEnableDate()
+Android 上还会监听这些信号，比如保存日志、允许截图。
+7. API / Gateway 环境
+包括：
+getGatewayEndpoint()
+setGatewayEndpoint()
+resetGatewayEndpoint()
+setDevGatewayEndpoint()
+isDevGatewayEnv()
+toggleDevGatewayEnv()
+
+readGatewayProxyUrls()
+writeGatewayProxyUrls()
+这部分服务于订阅、API 网关、代理地址缓存等逻辑，主要给 SubscriptionController、GatewayController 用。
+8. 本机安装标识和新闻状态
+包括：
+getInstallationUuid()
+setInstallationUuid()
+
+getReadNewsIds()
+setReadNewsIds()
+installationUuid 类似本机客户端 ID，订阅设备管理、API 请求里可能会用到。readNewsIds 是新闻已读状态。
+9. 配置备份、恢复、清空
+包括：
+backupAppConfig()
+restoreAppConfig()
+clearSettings()
+这是导出/恢复应用配置时用的。
+它的核心模式很简单：
+QVariant SecureAppSettingsRepository::value(const QString &key, const QVariant &defaultValue) const
+{
+    return m_settings->value(key, defaultValue);
+}
+
+void SecureAppSettingsRepository::setValue(const QString &key, const QVariant &value)
+{
+    m_settings->setValue(key, value);
+}
+其他函数基本都是围绕具体 key 做类型封装，比如 bool、QString、QStringList、QVariantMap、QDateTime。
+如果你要加“用户登录状态”，这里可以放这些东西：
+Auth/token
+Auth/refreshToken
+Auth/userId
+Auth/email
+Auth/lastLoginTime
+Auth/isLoggedIn
+但建议不要直接把所有登录逻辑塞进 Repository。更合理的是：
+AuthController
+    负责登录、登出、刷新 token、恢复会话
+
+SecureAppSettingsRepository
+    只负责保存/读取 token、用户信息、登录状态
+也就是说，SecureAppSettingsRepository 是配置数据层，不是业务逻辑层。
+
+* kill switch
+已启用 VPN，但 VPN 意外断开
+原本：
+应用 → VPN 隧道 → 服务器 → 互联网
+
+断开后：
+应用 → 本地网络 → 互联网
+
+这时 Kill Switch 会阻止流量，避免应用悄悄退回本地网络。
+原因是用户可能以为自己仍然受到 VPN 保护，但实际上真实 IP、DNS 和访问内容已经暴露给 Wi‑Fi 或运营商。
+所以 Kill Switch 的逻辑是：
+用户主动关闭 VPN → 通常允许恢复直连
+VPN 意外断开 → 阻止流量
+
+Kill Switch 的核心是“VPN 不可用时禁止联网”。
+需要注意分流模式：
+全局 VPN：VPN 断开后通常阻止所有外网流量。
+分流 VPN：可能只阻止原本应该走 VPN 的流量，允许明确配置为直连的流量继续访问。
+局域网访问：有些实现会允许局域网，但阻止公网访问。
+
+
+* 分流
+最基础的分流就是通过路由表控制的，但不只有一种方式。
+** IP/网段分流
+WireGuard 主要使用 AllowedIPs：
+AllowedIPs = 0.0.0.0/0
+表示所有 IPv4 流量走 VPN。
+如果只配置：
+AllowedIPs = 10.0.0.0/8, 192.168.1.0/24
+则只有指定网段走 VPN，其余走本地网络。
+客户端通常会据此创建或修改：
+    路由表
+    默认路由
+    策略路由
+    VPN 虚拟网卡路由
+** 应用分流
+在 WireGuard/AWG 配置基础上的叠加的额外规则
+windows can only have excluding apps
+linux/mac unknown? unsupported?
+应用分流不是普通路由表直接能完成的，因为传统路由表通常只根据：
+    目标 IP
+    目标网段
+    网关
+    接口
+进行判断，并不知道流量来自哪个应用。
+应用分流需要系统能力，例如：
+    Windows：按进程配置防火墙或策略路由
+    Android：VpnService 的允许/排除应用列表
+    macOS/iOS：Network Extension 的应用规则
+    Linux：UID、cgroup、mark 配合策略路由
+逻辑大致是：
+    浏览器进程 → 标记为 VPN 流量 → VPN 路由表
+    微信进程   → 标记为直连流量 → 本地路由表
+** DNS 分流
+DNS 分流还可能根据域名决定使用哪个 DNS：
+    example.com → VPN DNS
+    local.lan    → 本地 DNS
+域名先解析成 IP 后，后续流量仍然会回到路由规则处理。
+
+** 在当前工程中的关系
+当前保留的分流功能大致分为：
+    IP 分流      → AllowedIPs + 系统路由/策略路由
+    应用分流     → 平台 VPN API、进程规则或应用排除列表
+    DNS 分流     → DNS 配置 + 路由/平台网络扩展
+分流的核心确实是路由控制；只是应用分流需要先把“应用身份”转换成路由标记或平台规则，不能仅靠一张普通目标地址路由表完成。
+
+* 升级
+入口在“更新通知/新闻详情”是在哪
+入口路径是：
+设置 → News & Notifications（新闻与通知）
+但这个入口只有在存在 Gateway API 服务器时才显示：
+property bool isVisible: ServersUiController.hasServersFromGatewayApi
+进入后：
+列表中找到更新通知。
+点击更新通知进入详情页。
+详情页底部显示“Update”按钮。
+点击后才会调用内置的 UpdateController.runInstaller() 下载并运行安装程序。
+如果没有 Gateway API 服务器，或者没有收到更新通知，就看不到这个入口。因此你当前看到的“关于 → 检查更新”打开网页是正常的，它不是内置升级入口。
+
+* 容器
+ConnectionController
+ ├── 获取默认服务器
+ ├── 判断容器  // 这容器是啥
+这里的 container 指的是“服务器上部署的服务容器/配置实例”，通常是 Docker 容器；它不是 C++ 容器，也不是 QContainer 之类的数据结构。
+定义在 [`containerEnum.h`](C:/Users/2004l/source/repos/amnezia-client/client/core/utils/containerEnum.h)：
+enum DockerContainer {
+    None = 0,
+
+    // VPN 容器
+    Awg = 1,
+    Awg2 = 2,
+    WireGuard = 3,
+
+    // 其他服务容器
+    Dns = 11,
+    Sftp = 12,
+    Socks5Proxy = 13,
+    MtProxy = 14,
+    Telemt = 15,
+};
+1. Container 和 Protocol 的区别
+可以这样理解：
+Container = 服务器上安装/运行的服务
+Protocol  = 该服务使用的网络协议
+例如：
+AmneziaWG Docker 容器
+        │
+        └── 使用 AmneziaWG 协议
+
+WireGuard Docker 容器
+        │
+        └── 使用 WireGuard 协议
+代码中对应关系由：
+ContainerUtils::defaultProtocol(container)
+决定。
+见 [`containerUtils.h`](C:/Users/2004l/source/repos/amnezia-client/client/core/utils/containers/containerUtils.h)。
+ContainerConfig 则把两者绑定起来：
+struct ContainerConfig {
+    DockerContainer container;
+    ProtocolConfig protocolConfig;
+};
+见 [`containerConfig.h`](C:/Users/2004l/source/repos/amnezia-client/client/core/models/containerConfig.h)。
+也就是说：
+DockerContainer
+    +
+ProtocolConfig
+    =
+一个可连接的服务器服务配置
+2. 一个服务器可能有多个 Container
+服务器配置中通常不是只有一个容器，而是：
+ServerConfig
+ ├── defaultContainer
+ └── containers
+      ├── Awg
+      ├── WireGuard
+      ├── Dns
+      └── Sftp
+例如某台自托管服务器可能安装了：
+AmneziaWG
+WireGuard
+SFTP
+用户可以在 UI 中选择默认 VPN 容器：
+ServersController::setDefaultContainer(...)
+读取默认容器：
+ServersController::getDefaultContainer(...)
+相关代码见 [`serversController.cpp`](C:/Users/2004l/source/repos/amnezia-client/client/core/controllers/serversController.cpp)。
+3. ConnectionController 如何获取默认容器
+代码位于 [connectionController.cpp (line 53)](C:/Users/2004l/source/repos/amnezia-client/client/core/controllers/connectionController.cpp:53)：
+ErrorCode ConnectionController::defaultContainerForServer(
+    const QString &serverId,
+    DockerContainer &container
+) const
+它首先通过：
+m_serversRepository->serverKind(serverId)
+判断服务器配置类型：
+自托管管理员配置
+自托管用户配置
+Native 配置
+API V2 配置
+然后从对应配置中读取：
+container = cfg->defaultContainer;
+所以这段流程：
+serverId
+  ↓
+服务器配置类型
+  ↓
+读取对应配置对象
+  ↓
+读取 defaultContainer
+  ↓
+得到 Awg / WireGuard / Awg2 等枚举值
+4. “判断容器”具体判断什么
+代码位于 [connectionController.cpp (line 100)](C:/Users/2004l/source/repos/amnezia-client/client/core/controllers/connectionController.cpp:100)：
+DockerContainer container = DockerContainer::None;
+
+const ErrorCode errorCode =
+    defaultContainerForServer(serverId, container);
+之后进行几类检查。
+没有容器
+if (container == DockerContainer::None) {
+    ...
+    return ErrorCode::NoInstalledContainersError;
+}
+含义是：服务器配置存在，但没有可用的 VPN 容器。
+不过 API V2 服务器可能不需要本地保存容器配置，因此有特殊处理。
+容器已废弃或不支持
+if (ContainerUtils::isUnsupportedContainer(container)) {
+    return ErrorCode::LegacyContainerNotSupportedError;
+}
+当前平台不支持
+if (!isContainerSupported(container)) {
+    return ErrorCode::NotSupportedOnThisPlatform;
+}
+例如某些协议在 Android、iOS、Desktop 上支持情况不同。
+5. 连接时容器如何参与生成配置
+连接入口：
+ConnectionController::openConnection(serverId)
+见 [connectionController.cpp (line 212)](C:/Users/2004l/source/repos/amnezia-client/client/core/controllers/connectionController.cpp:212)。
+大致流程：
+openConnection(serverId)
+        ↓
+prepareConnection(...)
+        ↓
+读取 defaultContainer
+        ↓
+读取该容器的 ContainerConfig
+        ↓
+根据容器确定默认 Protocol
+        ↓
+生成 VPN JSON 配置
+        ↓
+发送给 VpnConnection
+代码中：
+container = cfg->defaultContainer;
+containerConfigModel = cfg->containerConfig(container);
+然后：
+vpnConfiguration =
+    createConnectionConfiguration(..., containerConfigModel, container);
+在 [connectionController.cpp (line 273)](C:/Users/2004l/source/repos/amnezia-client/client/core/controllers/connectionController.cpp:273)：
+Proto proto = ContainerUtils::defaultProtocol(container);
+最后发出：
+emit openConnectionRequested(
+    serverId,
+    container,
+    vpnConfiguration
+);
+构造函数中，这个信号被异步连接到 VpnConnection：
+connect(
+    this,
+    &ConnectionController::openConnectionRequested,
+    m_vpnConnection,
+    &VpnConnection::connectToVpn,
+    Qt::QueuedConnection
+);
+见 [connectionController.cpp (line 31)](C:/Users/2004l/source/repos/amnezia-client/client/core/controllers/connectionController.cpp:31)。
+6. 为什么连接信号还要传 Container
+VpnConnection::connectToVpn() 需要知道：
+connectToVpn(
+    const QString &serverId,
+    DockerContainer container,
+    const QJsonObject &vpnConfiguration
+);
+因为底层可能需要根据容器决定：
+使用哪个 VPN 服务；
+选择哪个协议；
+连接哪个服务端容器；
+使用哪个端口；
+应该调用哪种平台实现。
+完整关系是：
+ConnectionController
+    ├── serverId
+    ├── DockerContainer
+    └── vpnConfiguration
+             ↓
+       VpnConnection
+             ↓
+       VPN Protocol / IPC / OS VPN
+7. VPN Container 和 Service Container
+DockerContainer 中还包含非 VPN 服务：
+VPN 容器：
+    Awg
+    Awg2
+    WireGuard
+
+辅助服务容器：
+    Dns
+    Sftp
+    Socks5Proxy
+    MtProxy
+    Telemt
+代码中明确区分：
+if (ContainerUtils::containerService(container)
+    == ServiceType::Other) {
+    return vpnConfiguration;
+}
+见 [connectionController.cpp (line 269)](C:/Users/2004l/source/repos/amnezia-client/client/core/controllers/connectionController.cpp:269)。
+因此：
+Awg、WireGuard 是用于 VPN 连接的；
+Sftp、Socks5Proxy、MtProxy 等是附加服务；
+附加服务可以安装、管理或导出，但不能直接作为 VPN 连接协议。
+在 QML Model 中也有对应判断：
+IsVpnContainerRole
+IsServiceContainerRole
+IsDnsRole
+IsSftpRole
+...
+见 [`containersModel.h`](C:/Users/2004l/source/repos/amnezia-client/client/ui/models/containersModel.h)。
+总结
+这里的“判断容器”实际意思是：
+根据服务器配置找到默认部署服务，
+确认它存在、未废弃、当前平台支持，
+再根据它读取协议配置并生成 VPN 连接参数。
+一句话概括：
+服务器决定“连哪台机器”，
+Container 决定“使用服务器上的哪个服务实例”，
+Protocol 决定“这个服务使用什么网络协议”。
+
+* ciphertext json
+1	magic                    4 bytes   ASCII "ASPA"
+2	version                  1 byte    0x01
+3	messageType              1 byte    0x01 = REQUEST
+4	keyId                    2 bytes   unsigned
+5	requestId               32 bytes
+6	clientEphemeralPublicKey 65 bytes  SM2 密钥对中的公钥
+7	gcmNonce                 12 bytes
+8	ciphertextLength          2 bytes   unsigned
+9	ciphertext                N bytes   ciphertext including 16-byte tag
+#请求密文 JSON
+{
+  "requestId": "base64url-32-bytes",
+  "clientTime": 1784236800000,
+  "nonce": "base64url-32-random-bytes",
+  "requestedService": "login",
+  "installationId": "sha256-or-random-installation-id",
+  "platform": "windows|macos|linux",
+  "appVersion": "4.9.0.3",
+  "authMode": "DISCOVERY_ONLY|DEVICE_CREDENTIAL",
+  "credentialId": "optional-key-id",
+  "authProof": "optional-base64url-proof"，
+“deviceId":  // 这个为设备(PC)唯一标识，是不是可以取硬件特征码
+}
+\
+
+* Amnezia tunnel.dll
+Windows 的 tunnel.dll 源码不直接放在主工程源码树里。
+仓库里对应的是 Conan recipe：
+[recipes/awg-windows/conanfile.py (line 65)](C:/Users/2004l/source/repos/amnezia-client/recipes/awg-windows/conanfile.py:65)
+它会从这里下载源码包：
+https://github.com/amnezia-vpn/amneziawg-windows/archive/refs/tags/v{version}.zip
+然后在 recipe 里用 Go 构建 DLL：
+go build -buildmode c-shared ... -o tunnel.dll
+也就是说：
+client/platforms/windows/daemon/windowsdaemontunnel.cpp 只是加载并调用 tunnel.dll
+真正 tunnel.dll 的源码来自第三方 amneziawg-windows
+当前仓库里只保留了“如何下载/构建/打包它”的 recipe
+你看到的 AmneziaWG 管道命名大概率是在那个外部 amneziawg-windows 源码里编译进去的
+所以如果要彻底改成 CaelispectWG，不是只改本工程 C++ 代码，还要 fork/patch amneziawg-windows，重新构建 tunnel.dll，并让 Conan recipe 使用你的 fork 或本地补丁。当前更稳的做法是：内部管道名继续兼容 AmneziaWG，外部产品名显示 Caelispect。
+
+* daemon
+Caelispect-service 是常驻的特权后台服务；CaelispectWGTunnel$Caelispect 是它在连接 Windows WireGuard/AmneziaWG 隧道时临时创建的按需服务。
+断开连接后，程序会停止并删除这个临时服务，所以 sc query 在未连接时显示不存在是正常的。
+
+* gateway
+网关不是 VPN 隧道服务器，也不负责 WireGuard 连接。它是客户端访问“官方在线服务”的中转入口；在当前精简后的代码里，它实际只用于检查客户端更新。
+流程如下：
+用户/程序检查更新
+  → 网关 POST /v1/updater_endpoint
+  → 网关返回当前更新服务器地址
+  → 客户端请求该地址的 VERSION、CHANGELOG、RELEASE_DATE
+  → 有新版时下载并执行安装程序
+具体来说：
+UpdateController 创建网关请求，并发送客户端版本、操作系统和安装 UUID。
+网关不直接返回安装包，而是返回一个更新服务器 URL；这样可以在不发布新客户端的情况下切换更新源。
+随后客户端从该 URL 读取版本号、更新日志和发布日期。实现见 [updateController.cpp (line 92)](client\\core\\controllers\\updateController.cpp:92)。
+网关请求做了额外保护：
+每次请求生成随机 AES 密钥、IV 和 salt；
+请求内容用 AES 加密；
+AES 参数再用网关的 RSA 公钥加密；
+返回内容用本次请求的 AES 参数解密。
+实现位于 [gatewayController.cpp (line 116)](client\\core\\controllers\\gatewayController.cpp:116)。这意味着它不是普通明文 API 请求。
+另外它带有“受限网络下的回退”：
+直连网关失败/超时/被劫持
+  → 从 S3 获取加密的代理地址列表
+  → 检测代理健康状态
+  → 经可用代理重试网关请求
+  → 本地缓存代理列表，供下次回退
+所以 GatewayController 还包含代理发现、健康检查、缓存和重试逻辑。严格 Kill Switch 开启时，它还会临时将网关解析出的 IP 加入允许访问范围，否则更新检查会被 Kill Switch 拦住。
+DEV_AGW_ENDPOINT 则是同一机制的开发环境版本：
+开发菜单开启“Dev gateway environment”后，网关地址从生产地址切到 DEV_AGW_ENDPOINT；
+同时使用开发 RSA 公钥和开发 S3 代理地址；
+目的是测试更新服务与网络回退链路，不是购买、订阅或 VPN 配置。
+当前删除 API 配置、商店、订阅、试用后，网关已不再承担这些业务；它只剩“更新源发现 + 受限网络回退”这一用途。若连在线更新也不需要，才可以连同 GatewayController、开发网关和更新模块一起删除；否则应保留生产网关，仅可删除开发环境开关。
+
+** DEV_AGW_ENDPOINT 仍用于“开发网关环境”：
+开发菜单可切换开发网关；
+更新模块会以它请求网关；
+同时切换开发用 RSA 公钥和开发 S3 地址来获取代理/更新数据。
+调用链是：PageDevMenu → SettingsController → setDevGatewayEndpoint() → DEV_AGW_ENDPOINT → GatewayController。
+* wireguard导入配置文件形式，不需要容器
+只支持导入标准 WireGuard .conf，就不需要“容器”概念。现在的实现只是历史兼容层：
+WireGuard .conf
+  → 解析为 WireGuard 参数
+  → 包装成 containers/defaultContainer 旧 JSON
+  → 再从容器取出 WireGuard 参数来连接
+这一步包装没有业务价值，反而让“自建服务器、服务容器、协议管理”等旧代码继续存在。
+最终应改成：
+WireGuard .conf
+  → 校验 [Interface] / [Peer]
+  → 保存为单个 WireGuard Profile
+  → 直接生成 VPN 配置并连接
+
+** Awg 服务器
+旧版产品能在这台 VPS 上安装和管理多个 Docker 服务，例如：
+WireGuard VPN
+DNS 服务
+SFTP 文件服务
+SOCKS5 / MTProxy 等
+因此配置里会用“容器名”标识某项服务，例如：
+{
+  "container": "caelispect-wireguard",
+  "wireguard": { "...": "..." }
+}
+ContainerUtils 就是把这种旧格式里的 caelispect-wireguard 转为程序内部的 WireGuard 类型，并反向保存。
+但标准 WireGuard 本身完全不要求 Docker。普通 .conf 配置只需要接口、私钥、对端公钥和地址等信息；Docker 只是旧的“自建服务器一键部署/管理多服务”功能的实现方式。
+** 当前导入的conf文件难道有做转化处理
+例如导入：
+[Interface]
+PrivateKey = CLIENT_PRIVATE_KEY
+Address = 10.0.0.2/32
+DNS = 1.1.1.1, 8.8.8.8
+MTU = 1280
+
+[Peer]
+PublicKey = SERVER_PUBLIC_KEY
+PresharedKey = PSK
+AllowedIPs = 0.0.0.0/0, ::/0
+Endpoint = vpn.example.com:51820
+PersistentKeepalive = 25
+当前会被转换并保存到 Servers/serversList 中，大致是：
+{
+  "storageServerId": "自动生成的 UUID",
+  "description": "Server 1",
+  "hostName": "vpn.example.com",
+  "dns1": "1.1.1.1",
+  "dns2": "8.8.8.8",
+
+  "defaultContainer": "caelispect-wireguard",
+  "containers": [
+    {
+      "container": "caelispect-wireguard",
+      "wireguard": {
+        "isThirdPartyConfig": true,
+        "port": "51820",
+        "transport_proto": "udp",
+
+        "last_config": "{\"config\":\"原始 .conf 全文\",\
+          \"hostName\":\"vpn.example.com\",\
+          \"port\":51820,\
+          \"client_priv_key\":\"CLIENT_PRIVATE_KEY\",\
+          \"client_ip\":\"10.0.0.2/32\",\
+          \"server_pub_key\":\"SERVER_PUBLIC_KEY\",\
+          \"psk_key\":\"PSK\",\
+          \"allowed_ips\":[\"0.0.0.0/0\",\"::/0\"],\
+          \"persistent_keep_alive\":\"25\",\
+          \"mtu\":\"1280\"}"
+      }
+    }
+  ]
+}
+也就是说：
+原始 .conf 文本会塞入 last_config.config；
+同时关键字段又被解析后重复存一份；
+再额外包上 containers → caelispect-wireguard → wireguard；
+连接时还要反向从容器中取出 WireGuard 配置。
+这是历史设计，不是 WireGuard 本身需要的格式。
+当前解析还有一些不理想的限制：
+只识别形如 Key = Value 的行；
+AllowedIPs 按 ", " 分割，没带空格的逗号写法兼容性较差；
+DNS 仅用正则提取同一行中的两个 IPv4；单 DNS、IPv6 DNS 等不会正确落到 dns1/dns2；
+AWG 扩展字段已会被拒绝。
+因此改为纯 WireGuard Profile 后，最好直接保存“规范化后的 WireGuard 参数 + 可选原始文本”，不再产生 containers、defaultContainer、last_config 这种多层结构。
+
+* debug
+qml debugging
+用 Qt Creator 打开同一个工程。
+选择 Qt-QmlDebug 配置。
+** log tool
+cd C:\Users\2004l\source\repos\caelispect
+powershell -ExecutionPolicy Bypass -File .\devtools\log-viewer\run.ps1
+
+.\devtools\log-viewer\run.ps1 `
+  --log "D:\收到的日志\Caelispect.log" `
+  --log "D:\收到的日志\Caelispect-service.log"
+
+* linux
+** debug
+vi /var/log/Caelispect/Caelispect-service.log
+** deploy
+sudo apt install -y zsh git cmake make gcc g++ ninja-build python3 python3-pip libsecret-1-dev libdbus-1-dev
+
+sudo apt install libopengl-dev libglx-dev libglu1-mesa-dev
+
+pip3 config set global.index-url https://pypi.tuna.tsinghua.edu.cn/simple/
+pip3 install conn
+chsh -s /bin/zsh # 要注销后才生效
+
+sh -c "$(curl -fsSL https://raw.githubusercontent.com/ohmyzsh/ohmyzsh/master/tools/install.sh)"
+
+git clone https://github.com/zsh-users/zsh-syntax-highlighting.git ${ZSH_CUSTOM:-~/.oh-my-zsh/custom}/plugins/zsh-syntax-highlighting
+
+vim ~/.zshrc
+plugins=(git zsh-autosuggestions zsh-syntax-highlighting)
+source ~/.zshrc
+
+sudo apt install -y openssh-server
+# 立即启动
+sudo systemctl start ssh
+# 开机自启
+sudo systemctl enable ssh
+# 查看运行状态（出现 active (running) 正常）
+systemctl status ssh
+
+# cmake (if cmake version is low)
+apt remove -y cmake
+wget https://github.com/Kitware/CMake/releases/download/v3.30.3/cmake-3.30.3-linux-x86_64.tar.gz
+# 解压到 /opt
+sudo tar -zxvf cmake-3.30.3-linux-x86_64.tar.gz -C /opt/
+# 创建软链接覆盖系统命令
+sudo ln -sf /opt/cmake-3.30.3-linux-x86_64/bin/cmake /usr/local/bin/cmake
+sudo ln -sf /opt/cmake-3.30.3-linux-x86_64/bin/ccmake /usr/local/bin/ccmake
+sudo ln -sf /opt/cmake-3.30.3-linux-x86_64/bin/cmake-gui /usr/local/bin/cmake-gui
+sudo ln -sf /opt/cmake-3.30.3-linux-x86_64/bin/cpack /usr/local/bin/cpack
+
+# install conan
+pip3 install conan
+echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.zshrc
+source ~/.zshrc
+
+# Download IFW online/offline installer
+wget https://download.qt.io/official_releases/qt-installer-framework/4.6.1/QtInstallerFramework-linux-x64-4.6.1.run
+
+# Make it executable and run it
+chmod +x QtInstallerFramework-linux-x64-4.6.1.run
+./QtInstallerFramework-linux-x64-4.6.1.run
+
+运行deploy/build.sh之前要
+export QIF_ROOT_PATH=/home/yanfa/Qt/QtIFW-4.6.1
+
+** config
+/home/yanfa/.config/Caelispect.ORG/Caelispect.conf
+*** log
+sudo journalctl -u Caelispect.service -f
+
+find "${XDG_DATA_HOME:-$HOME/.local/share}" -path '*Caelispect*/log/*' -type f
+** rsync sync src to linux
+rsync -avzP --exclude='.git/' --filter=':- .gitignore' /cygdrive/c/Users/2004l/source/repos/amnezia-client/ yanfa@192.168.1.137:/home/yanfa/cael/amnezia-client
+
+scp -r /cygdrive/c/Users/2004l/source/repos/amnezia-client/client/images/ yanfa@192.168.1.137:/home/yanfa/cael/amnezia-client/client/
+
+** TLS initialization failed
+因为缺少libsssl.so.3
+运行
+find /opt/Caelispect/bin -maxdepth 1 \
+  \( -name 'libssl.so*' -o -name 'libcrypto.so*' \)
+
+readelf -d /opt/Caelispect/bin/Caelispect | grep -E 'RPATH|RUNPATH'
+
+应该输出类似
+libssl.so -> libssl.so.3
+libssl.so.3 -> libssl.so.3.6.2
+libssl.so.3.6.2
+
+以上两组命令是用来确认 Linux 安装包里的 OpenSSL 是否完整、程序是否会优先加载它们。
+
+find /opt/Caelispect/bin -maxdepth 1 \
+  \( -name 'libssl.so*' -o -name 'libcrypto.so*' \)
+列出客户端目录中的 OpenSSL 动态库。应看到 libssl.so.3、libcrypto.so.3 及其实际版本文件；缺少 libssl.so.3 就会导致 TLS 初始化失败。
+第二组：
+readelf -d /opt/Caelispect/bin/Caelispect | grep -E 'RPATH|RUNPATH'
+查看程序的动态库搜索路径。期望结果：
+RUNPATH: [$ORIGIN]
+$ORIGIN 表示“程序自身所在目录”，即 /opt/Caelispect/bin。这样程序会使用随安装包提供的 OpenSSL 3，而不是系统里较旧的 OpenSSL 1.1。
+
+*** solution: modify cmakefile
+不再只安装 $<TARGET_FILE:OpenSSL::SSL>. 改为复制 Conan OpenSSL 目录中完整文件链：
+ # Qt resolves its OpenSSL TLS backend dynamically on Linux. Deploy the Conan
+ # OpenSSL pair next to the executable and make that directory discoverable so
+ # older distributions do not fall back to an incompatible system OpenSSL 1.1.
+ if(LINUX AND NOT ANDROID)
+     set_target_properties(${PROJECT} PROPERTIES
+         BUILD_RPATH "$ORIGIN"
+         INSTALL_RPATH "$ORIGIN"
+     )
+     install(DIRECTORY "$<TARGET_FILE_DIR:OpenSSL::SSL>/"
+         DESTINATION "${RUNTIME_DEPS_DIR}"
+         COMPONENT Caelispect
+         USE_SOURCE_PERMISSIONS
+         FILES_MATCHING
+         PATTERN "libssl.so*"
+         PATTERN "libcrypto.so*"
+     )^M
+ endif()
+
+** amez
+
+git clone https://github.com/amnezia-vpn/amnezia-client.git
+cd amnezia-client
+git submodule update --init --recursive
+
+# Then either use the script:
+QT_INSTALL_DIR=/path/to/Qt deploy/build.sh
+
+sed -i 's/\r$//' ./deploy/build.sh
+
+# Or manually with CMake:
+cmake -S . -B build
+cmake --build build
+
+*** Kernel module (Amne — for server or if needed)
+For the kernel module, install the prerequisites and add the PPA:
+
+bash
+sudo apt install -y software-properties-common python3-launchpadlib gnupg2 linux-headers-$(uname -r)
+sudo add-apt-repository ppa:amnezia/ppa
+sudo apt install -y amneziawg
+
+* Qt6Keychain
+## 1. `qt6keychain` 是什么
+
+Qt6Keychain 是跨平台安全凭据存储库：
+
+- Windows：系统凭据管理器
+- macOS：Keychain
+- Linux：KWallet / Secret Service
+
+适合保存密码、Token、加密密钥等敏感信息，不应使用明文 `QSettings` 保存。
+
+## 2. 工程里原来就有引用
+[3rdparty.cmake](C:\Users\2004l\source\repos\caelispect\client\cmake\3rdparty.cmake:14) 构建工程内的 `client/3rd/qtkeychain`：
+
+```cmake
+set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
+add_subdirectory(${CLIENT_ROOT_DIR}/3rd/qtkeychain ...)
+set(LIBS ${LIBS} qt6keychain)
+```
+
+`BUILD_SHARED_LIBS OFF` 表示构建静态库，而不是 `qt6keychain.dll`。
+
+## 3. 主程序原来在哪里使用
+
+[secureQSettings.cpp](C:\Users\2004l\source\repos\caelispect\client\secureQSettings.cpp:209) 已使用 `ReadPasswordJob`、`WritePasswordJob`：
+
+- 在系统安全存储中保存本地配置的加密密钥；
+- 在系统安全存储中保存加密 IV；
+- `SecureQSettings` 再用这些密钥加密本地配置。
+
+
+## 5. “属于主程序”和“属于认证静态库”是什么意思
+
+CMake 中：
+
+```cmake
+add_library(CaelispectAuthentication STATIC)
+```
+
+表示生成认证静态库 `CaelispectAuthentication.lib`。
+
+```cmake
+target_sources(CaelispectAuthentication
+    PRIVATE
+        src/authenticationController.cpp
+)
+```
+
+表示 `authenticationController.cpp` 被编译进这个认证静态库。
+
+最后：
+
+```text
+authenticationController.cpp
+→ CaelispectAuthentication.lib
+→ Caelispect.exe
+```
+
+而 `secureQSettings.cpp` 则直接编译进 `Caelispect.exe`。
+
+## 6. 认证模块为什么新增 `qt6keychain`
+
+现在 `authenticationController.cpp` 直接调用 Qt6Keychain 来保存“记住登录状态”的用户名和密码。
+
+因此认证模块应明确声明依赖：
+
+```cmake
+target_link_libraries(CaelispectAuthentication
+    PUBLIC
+        qt6keychain
+)
+```
+
+这表示：认证模块需要 Qt6Keychain，不能依赖主程序“碰巧已经链接”这个库。
+
+## 7. 会多一个 DLL 或多一份库吗
+
+不会。
+
+- Qt6Keychain 在工程中是静态库，不产生额外 DLL。
+- 主程序原本已经链接同一个 `qt6keychain.lib`。
+- 认证模块新增依赖声明不会把静态库复制两份到 `Caelispect.exe`。
+- 最终链接中同一个 `qt6keychain.lib` 只会作为一份输入参与链接。
+
+体积只会增加“记住密码”新增的少量业务代码，不会新增 Qt6Keychain 本体的体积。
+
+## 8. 为什么不使用 `SecureQSettings` 保存用户名密码
+
+可以，但不推荐。
+
+`SecureQSettings` 是主程序的“加密配置”封装；若认证模块依赖它，需要将主程序对象传给认证模块，增加模块耦合。
+
+认证模块直接使用已有的 Qt6Keychain：
+
+- 更适合保存凭据；
+- 不依赖主程序配置对象；
+- 跨平台；
+- 保持认证模块独立。
+
+* split tunnel
+Split Tunnel（分流）用于决定哪些访问走 VPN 隧道，哪些直接走本地网络。它不是 Server 配置，但属于客户端本地路由策略。
+当前项目实现了两种模式：
+仅列表内地址走 VPN：例如只有 intranet.company.com 进入隧道，其他网站直连。
+列表内地址不走 VPN：默认所有流量走隧道，但指定网站绕过 VPN。
+用户可以添加域名/IP，还能导入、导出站点列表。连接时客户端解析域名并生成 splitTunnelType、splitTunnelSites，交给各平台执行。相关逻辑在 [vpnConnection.cpp (line 233)](C:/Users/2004l/source/repos/caelispect/client/vpnConnection.cpp:233) 和 [PageSettingsSplitTunneling.qml (line 1)](C:/Users/2004l/source/repos/caelispect/client/ui/qml/Pages2/PageSettingsSplitTunneling.qml:1)。
+结合你现在的产品定位：
+如果 API 只负责下发隧道，而允许用户自行决定流量分流，可以保留。
+如果路由策略也必须由服务端统一控制、不允许用户绕过隧道，建议全部删除。
+特别注意：它目前仍保留“导入站点列表”功能。如果你的“删除导入文件功能”指任何文件导入，那么这里也属于漏删。
+从企业零信任客户端的方向看，我更建议删除客户端 Split Tunnel 配置；以后需要分流时，由 API 下发策略，客户端只负责执行。
+
+** 当 Split Tunnel 未启用，或者站点列表为空时，客户端会回退为：
+splitTunnelType = VpnAllSites
+splitTunnelSites = []
+这时客户端不再追加本地分流规则，实际哪些流量进入隧道由 API 下发的 WireGuard AllowedIPs 决定：
+0.0.0.0/0、::/0：全流量走隧道。
+只包含指定网段：仅这些网段走隧道。
+没有对应路由：流量不走隧道。
+因此，如果你希望完全由服务端策略决定，最干净的做法是删除客户端 Split Tunnel UI及本地配置逻辑，直接执行 API 下发的 AllowedIPs。仅仅让配置保持为空也能达到默认效果，但仍保留了用户以后开启和修改分流策略的能力。
+* dns
+
+wireguard 导入这个配置开启后，解析域名的dns为什么就变成 114.114.114.114 这个dns 只是设置在虚拟网卡上的
+
+为什么虚拟网卡的 DNS 会覆盖全局 DNS？
+WireGuard 的路由与解析机制（以 Windows/macOS/Linux 为例）：
+在 WireGuard 建立虚拟网卡隧道时，它会向操作系统注册一个新的网络适配器。系统为了防止“DNS 泄漏”（即流量走了 VPN，但域名解析却走本地物理网卡导致隐私泄露），通常会按以下方式处理：
+
+Windows： WireGuard 会通过接口跃点数（Metric）或 WinWS/NRPT 策略，将该虚拟网卡的 DNS 绑定为全局优先选择的解析服务器。
+
+Linux (resolvconf / systemd-resolved)： 配置文件中的 DNS 指令会触发脚本修改 /etc/resolv.conf 或通过系统服务将全局 DNS 覆盖/插队到原 DNS 前面。
+
+Android / iOS / macOS： 系统会接管网络配置，将全局 DNS 解析路径重定向到该隧道接口指定的 DNS 地址。
+
+dns 没有在AllowedIPs 开启vpn 后无法解析域名, 虽然防火墙规则已经放行了
+这时把dns 设置到物理网卡上可以解析域名
+
+当 1.1.1.1 只设置在 VPN 网卡上时，Windows 会倾向从该网卡发 DNS 请求；但分流路由没有 1.1.1.1/32，请求无法按该接口正常送出。即使 WFP 已放行，放行也不会创建路由。
+把相同 DNS 同时设置到物理网卡后，Windows DNS Client 可以用物理网卡发往 1.1.1.1,DNS 走本地网络；如果 kill-switch 规则放行了 1.1.1.1:53，它也能正常发送，但不是经 VPN。
+** kill switch 会在防火墙规则限制物理网卡dns
+当前逻辑会添加：
+    Block all DNS：阻断所有网卡到远端 53 端口的 UDP/TCP 流量
+
+它没有附加 `INTERFACE_INDEX` 条件，因此默认覆盖：
+
+- 物理网卡（Wi‑Fi、以太网）
+- VPN 虚拟网卡
+- 其他普通网络接口
+
+然后再通过更高权重的 `Allow DNS-Server`，只放行配置的主 DNS、备用 DNS 和 `allowedDnsServers`。
+
+因此修复后的预期是：
+
+```text
+物理网卡 → 114.114.114.114:53   允许
+物理网卡 → 8.8.8.8:53           阻断
+VPN 网卡  → 114.114.114.114:53   允许
+VPN 网卡  → 8.8.8.8:53           阻断
+```
+
+这意味着：在分流模式下，若 `114.114.114.114` 没有加入 `AllowedIPs`，DNS 查询会通过物理网卡发送，但仍被“指定 DNS 的高权重放行规则”允许。
+
+注意它只匹配传统 DNS 的 UDP/TCP 53，不会阻断 DoH/DoT：
+
+- DoH：HTTPS/443
+- DoT：TCP/853
+
+所以它防的是系统传统 DNS 泄漏，不是对所有加密 DNS 的完全封锁。
+** 查看防火墙规则
+$out = Join-Path $env:TEMP 'caelispect-wfp.xml'
+netsh wfp show state file=$out
+Select-String -Path $out -Pattern 'Caelispect|Allow DNS-Server|Block all DNS|114.114.114.114' -Context 0,5
+
+不知道怎么查看layer
+Caelispect-SplitTunnel-Sublayer
+Caelispect-SplitTunnel-DNS-Sublayer
+
+** 查看DNS 跃点数
+Get-NetIPInterface | Sort-Object InterfaceMetric | Select-Object InterfaceIndex, InterfaceAlias, AddressFamily, InterfaceMetric
+** 查看具体绑定的 DNS 服务器列表及接口索引
+Get-DnsClientServerAddress
+
+** 设置高跃点数后 nslookup www.doubao.com 用的就不是 61 对应网卡绑定的DNS
+Set-NetIPInterface -InterfaceIndex 61 -InterfaceMetric 5000
+
+* upgrade
+→ 计算安装包摘要 算法：SHA-256
+→ 将摘要 + 版本/平台/文件大小等组成签名原文
+→ 私钥签名
+→ 得到 签名发布
+
+服务端/CI 按固定格式生成签名原文：
+caelispect-update-v1
+releaseId=12
+version=1.2.0
+platform=WINDOWS
+architecture=X64
+channel=STABLE
+fileName=ztrust-client-1.2.0-x64.msi
+fileSize=104857600
+sha256=a1b2c3...
+然后：
+signature = Ed25519Sign(私钥, 上面整段 UTF-8 文本)
+
+客户端会：
+下载 MSI；
+自己计算 SHA-256；
+对比接口中的 sha256；
+用“自己算出来的摘要”连同响应元数据重新构造签名原文；
+用内置公钥验证 signature。
+
+* configuration
+计算机\HKEY_CURRENT_USER\Software\Caelispect.ORG\Caelispect
+另外：
+服务相关配置：
+HKEY_LOCAL_MACHINE\Software\Caelispect.ORG\Caelispect
+加密密钥：Windows 凭据管理器中的 Caelispect-Keychain
+日志目录通常是：
+%LOCALAPPDATA%\Caelispect.ORG\Caelispect\log
+缓存目录通常是：
+%LOCALAPPDATA%\Caelispect.ORG\Caelispect\cache
+当前程序使用的组织名和应用名定义在 [version.h.in](C:/Users/2004l/source/repos/caelispect/version.h.in)：
+#define APPLICATION_NAME    "Caelispect"
+#define ORGANIZATION_NAME   "Caelispect.ORG"
+
+
+** 记住用户名密码是存放在 Windows 的“凭据管理器”中，由 QKeychain 调用系统凭据库保存。
+具体标识：
+服务名：Caelispect-Authentication
+凭据键：与网关地址和端口有关，例如 域名:443
+内容：用户名和密码的 JSON 数据
+保存位置：控制面板 → 用户账户 → 凭据管理器 → Windows 凭据
+可以按 Win + R，输入：
+control /name Microsoft.CredentialManager
+
+* optimize
+** health 接口请求
+单个客户端每 30 秒请求一次，负担很小；但客户端规模大时需要按总量评估：
+1000 台：约 33 次请求/秒
+10000 台：约 333 次请求/秒
+/api/health 是轻量接口，通常可以承受，但建议生产环境调整为：
+正常状态：60 秒一次
+网络异常：5～10 秒重试，逐步退避
+增加随机抖动，避免所有客户端整点同时请求
+只在主界面/VPN 已连接时探测
+当前 30 秒适合测试阶段；如果预计客户端超过几千台，建议改为 60 秒并增加请求抖动。

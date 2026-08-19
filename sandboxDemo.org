@@ -1,0 +1,49 @@
+* sandboxDemo启动沙箱进程时，会降权启动
+会，但只在特定路径下“降到交互用户的中等完整性”，不是像 `otherIsolationdemo` 那种可选的低完整性令牌。
+
+在 `SandboxDemo` 里：
+
+- 如果启用了 `HookDll.dll` 注入，`SandboxEngine::spawnInJob()` 会调用 `DetourCreateProcessWithDllForInteractiveUser()`。
+- 这个函数在 [src/DetourProcessLauncher.cpp](C:/Users/2004l/source/repos/wfp/RevDrv/sandbox_demo/src/DetourProcessLauncher.cpp:125) 检查当前 `SandboxDemo.exe` 是否是 elevated。
+- 如果当前程序是管理员/elevated，它会优先取 linked medium token 或 shell token，然后用 `CreateProcessAsUserW/CreateProcessWithTokenW` 创建目标进程。
+- 所以从管理员启动的 `SandboxDemo` 拉起 Chrome/WPS/Word 时，目标进程会尽量以桌面交互用户的 medium token 启动，避免继承管理员高完整性。
+
+但它不是强制 low integrity。`otherIsolationdemo` 才有明确的 `useLowIntegrityToken` 选项，会调用 `createLowIntegrityPrimaryToken()` 把 TokenIntegrityLevel 设置成 `S-1-16-4096`。主工程当前没有这个低完整性逻辑。
+* low integrity 是啥，跟medium token 启动有啥区别
+`Integrity Level` 是 Windows Mandatory Integrity Control 的安全级别。它决定进程能不能写入、发送消息、控制更高完整性级别的对象/窗口/进程。
+
+常见级别：
+
+- `Low Integrity`：低完整性。典型是浏览器沙箱 tab、受保护模式 IE、某些不可信内容进程。
+- `Medium Integrity`：普通桌面用户进程。你双击启动的大多数程序都是这个级别。
+- `High Integrity`：管理员提升后的进程。UAC 点“是”以后就是这个级别。
+- `System Integrity`：系统服务、内核相关进程。
+
+**Medium token 启动**
+主工程的 `DetourCreateProcessWithDllForInteractiveUser()` 做的是：如果 `SandboxDemo.exe` 自己是管理员运行，就不要让被沙箱启动的应用继承管理员权限，而是拿桌面用户的 medium token 启动。
+
+效果是：
+
+- Word/WPS/Chrome 不以管理员运行。
+- 能正常访问普通用户目录、注册表 HKCU、桌面对象。
+- 和普通双击启动的程序权限接近。
+- 兼容性最好。
+- 不能写高完整性进程/管理员对象。
+
+**Low integrity 启动**
+`otherIsolationdemo` 的低完整性选项会把 token 的完整性级别改成 `S-1-16-4096`，也就是 Low。
+
+效果是：
+
+- 进程权限比普通用户更低。
+- 默认不能写 Medium 对象，比如普通用户目录下很多文件、普通 HKCU 区域、普通窗口消息目标。
+- 只能写允许 Low 写入的目录/对象，常见是带 low mandatory label 的缓存目录。
+- 对 Office/WPS 兼容性风险高，可能初始化失败、插件失败、COM 失败、保存失败。
+- 安全隔离更强，但不是“完整沙箱”，只是 Windows 权限模型的一层限制。
+
+一句话区别：
+
+`Medium token` 是“不要以管理员权限启动，回到普通用户权限”；
+`Low integrity` 是“比普通用户还低，像浏览器不可信内容进程一样受限”。
+
+对你这个工程来说，`medium token` 主要解决“沙箱应用别继承管理员权限”；`low integrity` 是额外加固，但 Office/WPS 很容易因为权限太低出兼容问题。

@@ -1,0 +1,26 @@
+* if (Box_UsesAbsoluteSandboxRoot(box) &&
+        Path_StartsWith((PC_UNICODE_STRING)&nameInfo->Name,
+            (PC_UNICODE_STRING)&box->SandboxRootNt)) {
+        FltReleaseFileNameInformation(nameInfo);
+        InterlockedIncrement(&g_Sandbox.TotalPassThrough);
+        return FLT_PREOP_SUCCESS_NO_CALLBACK;
+    }
+
+这个是什么情况
+if (Box_UsesAbsoluteSandboxRoot(box) &&
+    Path_StartsWith(nameInfo->Name, box->SandboxRootNt)) {
+    pass through;
+}
+当沙箱根是绝对 NT 路径时，比如：
+box->SandboxRootNt = \Device\HarddiskVolume4\SandboxMounts\_vault\Box00\drive
+如果当前打开的文件名已经是：
+\Device\HarddiskVolume4\SandboxMounts\_vault\Box00\drive\Users\admin\Documents\a.docx
+就说明这个 create 已经是重定向后的路径。此时不能再重定向一次，否则会变成类似：
+\Device\HarddiskVolume4\SandboxMounts\_vault\Box00\drive\SandboxMounts\_vault\Box00\drive\Users\...
+或者 VHD 场景下变成你之前看到的：
+...\drive\drive\Users\...
+所以这里直接 PASS_THROUGH。
+Box_UsesAbsoluteSandboxRoot(box) 的作用是避免把“卷相对根”也拿来和完整 NT 路径误比。也就是说：
+如果 SandboxRootNt 是绝对路径：可以直接跟 nameInfo->Name 比。
+如果 SandboxRootNt 是卷相对路径，比如 \SandboxMounts\_vault\Box00\drive：不能直接跟 \Device\HarddiskVolume4\... 用同一种逻辑比，应该先取 volume-relative 再比。
+这段本质上是 double-redirect guard。

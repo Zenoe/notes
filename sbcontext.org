@@ -1,0 +1,48 @@
+* Overlay Directory
+(in the context of this sandbox mini-filter) refers to the sandbox-specific directory that acts as an overlay on top of the real (host) directory.
+Simple Analogy
+Think of it like transparent layers in image editing (Photoshop):
+
+Bottom layer = Real host directory (e.g., C:\Program Files\MyApp)
+Top layer = Sandbox overlay directory (e.g., C:\Sandboxes\Box123\Program Files\MyApp)
+When a program lists files, it sees the combined view (host files + sandbox files).
+
+The sandbox overlay hides or adds files without modifying the real filesystem.
+
+How It Works in This Code
+
+Host (Real) Directory is queried first (normal behavior).
+When the host returns STATUS_NO_MORE_FILES, the filter switches to the overlay directory (sandbox folder).
+DirMerge_OpenSandboxDirectory() opens this overlay directory and stores its FileObject in the context.
+FltQueryDirectoryFile() is called on the sandbox overlay to continue filling the same buffer.
+
+This creates a merged / virtualized directory view for processes running inside the sandbox.
+* FltSetStreamHandleContext's param: FltObjects->FileObject // Original directory handle ,this handle play what part
+User-mode: FindFirstFile()
+        ↓
+Kernel: Creates FILE_OBJECT (Original directory handle)
+        ↓
+Mini-filter Pre-callback → saves CompletionContext
+        ↓
+Mini-filter Post-callback (when real dir exhausted)
+        ↓
+DirMerge_OpenSandboxDirectory()
+        ↓
+FltSetStreamHandleContext( Instance,
+                           FltObjects->FileObject,   ← Original handle
+                           ...,
+                           ctx )                     ← Your merge context
+FltObjects->FileObject represents the directory handle that the user-mode application originally opened (e.g., via FindFirstFile, CreateFile, or NtOpenFile on a directory).
+By attaching the DIR_MERGE_CONTEXT to this FileObject, the filter ensures that all future directory queries (subsequent FindNextFile calls) on the same handle can reuse the same sandbox directory state.
+
+* FltQueryDirectoryFile
+Parameter	Type / Meaning	Value passed in your code	Explanation
+Instance	PFLT_INSTANCE	FltObjects->Instance	The mini-filter instance. Required so the Filter Manager knows which filter stack to use.
+FileObject	PFILE_OBJECT	ctx->SandboxFileObject	The directory to enumerate. This is the key: it tells the function to list files from the sandbox directory instead of the original one.
+FileInformation	PVOID (output buffer)	buffer	Pointer to the buffer that will receive the directory entries (FILE_DIRECTORY_INFORMATION, FILE_BOTH_DIR_INFORMATION, etc.). Same buffer originally used by the user query.
+Length	ULONG	length	Size of the output buffer in bytes.
+FileInformationClass	FILE_INFORMATION_CLASS	Original request's class	What kind of information to return (e.g. FileDirectoryInformation, FileBothDirectoryInformation, FileFullDirectoryInformation, etc.). Copied from the original user request.
+ReturnSingleEntry	BOOLEAN	returnSingleEntry	If TRUE, return only one entry and stop. Corresponds to SL_RETURN_SINGLE_ENTRY flag.
+FileName	PUNICODE_STRING (optional)	Original FileName from query	Optional search pattern (e.g. *.exe, abc*). If present, only matching files are returned.
+RestartScan	BOOLEAN	restartScan	If TRUE, start enumeration from the beginning of the directory. Usually set on the first call or when SL_RESTART_SCAN flag is present.
+LengthReturned	PULONG (optional)	&bytesReturned	Receives the number of bytes actually written to the buffer.

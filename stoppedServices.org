@@ -1,0 +1,25 @@
+wuqisvc
+RpcLocator
+whesvc
+XblAuthManager
+BTAGService
+
+清单和兼容性评估服务 (CmService)
+评估设备兼容性（主要用于 Windows 升级路径判断），日常使用中意义不大，可设为手动。
+数据使用量 (DusmSvc)
+跟踪每个应用的网络流量使用情况（设置→网络→数据使用量），不关注流量统计时可设为手动
+无线电管理服务 (RmSvc)
+统一管理 Wi-Fi、蓝牙等无线电开关，飞行模式功能依赖此服务。不使用飞行模式时可停用，但无线功能仍可正常工作。
+
+Connected User Experiences and Telemetry — 纯粹是微软遥测收集，停用对系统无任何影响
+Intel Dynamic Tuning Technology Telemetry — 同理，只是向 Intel 上报数据
+AVCTP — 不用蓝牙音频设备就关
+
+
+Remote Procedure Call (RPC) Locator 帮助网络上的客户端定位 RPC 服务（在早期的 Windows 域网络或 Exchange 服务器环境中较常用）。目前绝大多数现代程序和网络环境都不再依赖它。
+
+wuqisvc: Microsoft使用情况和质量见解
+
+whesvc: Windows 健康状况和优化体验
+XblAuthManager: Xbox Live 身份验证管理器
+BTAGService:蓝牙音频相关服务

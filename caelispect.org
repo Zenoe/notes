@@ -1,0 +1,123 @@
+* 服务端异常信息友好提示
+authenticationController.cpp
+isInternalServerMessage
+responseMessageForUi
+
+超过 160 个字符，或包含 SQL、PostgreSQL、Java 异常、Mapper、jar 路径等内部信息时，不再直接显示原始 msg。
+示例中的错误在登录界面显示为：登录服务暂时不可用，请稍后重试
+普通业务错误，例如验证码错误、用户名密码错误，仍显示服务端返回的正常提示。
+认证方式、验证码、二次认证、终端激活和密码服务也分别配置了对应的友好提示。
+
+* spa 连接成功后，地址要保存，下次打开时直接填入上次地址，然后自动连接
+已实现 SPA 地址记忆与自动连接：
+
+- 仅在 SPA 验证成功后保存 Host。
+- 下次启动时自动填入上次成功地址。
+- QML 加载完成后自动发起 SPA 连接。
+- 失败的地址不会覆盖上次成功地址。
+- 注销/reset 不会删除持久化地址。
+- 无效的历史地址会自动丢弃。
+- 使用跨平台 `QSettings`，支持 Windows、macOS、Linux。
+
+相关修改：
+
+- [spaUiController.cpp](C:/Users/2004l/source/repos/caelispect/client/spa/src/spaUiController.cpp:14)
+- [spaUiController.h](C:/Users/2004l/source/repos/caelispect/client/spa/include/spa/spaUiController.h:20)
+- [PageSpa.qml](C:/Users/2004l/source/repos/caelispect/client/ui/qml/Pages2/PageSpa.qml:172)
+- [caelispectApplication.cpp](C:/Users/2004l/source/repos/caelispect/client/caelispectApplication.cpp:234)
+
+QML 和静态检查通过；完整编译在当前环境的 Qt 自动 MOC 阶段持续无输出，已终止。
+
+** 这时在登录页，要有合适的方式修改spa地址。不知道深信服等客户端会怎么做
+已在登录页右上角增加“更换接入地址”：
+
+- 悬停显示当前 SPA 地址。
+- 点击返回 SPA 地址输入页。
+- 自动填入上次成功地址，方便直接修改。
+- 只有新地址连接成功后才覆盖已保存地址。
+- 网络请求进行中按钮不可点击。
+- 不会清除已记住的用户名和密码。
+
+这与 EasyConnect 的处理方式一致：记住成功地址，需要切换时返回地址页面修改。[深信服相关说明](https://bbs.sangfor.com.cn/forum.php?mod=viewthread&tid=107995)
+
+修改位置：[PageAuthentication.qml](C:/Users/2004l/source/repos/caelispect/client/ui/qml/Pages2/PageAuthentication.qml:351)
+
+QML 语法检查通过；只有该文件原有的未限定属性警告，没有新增错误。
+* 目前默认的窗口尺寸太大了，有的屏幕显示不下，业界通常是怎么做的
+问题是原来默认窗口 `1440×1091`、最小窗口 `1334×900`，普通笔记本肯定放不下。
+
+已调整为业界常见策略：
+
+- 默认最大 `1280×800`。
+- 根据当前屏幕可用区域自动缩小。
+- 宽度最多占屏幕可用宽度的 92%。
+- 高度最多占屏幕可用高度的 90%。
+- 常规最小尺寸 `960×640`。
+- 如果屏幕比最小尺寸还小，继续适配屏幕，不强制超出。
+- 使用逻辑像素，高 DPI 缩放也会纳入计算。
+- 用户仍可自由放大、最大化窗口。
+
+修改位置：[main.qml](C:/Users/2004l/source/repos/caelispect/client/ui/qml/main.qml:58)
+
+QML 检查没有发现本次修改造成的错误；输出的其他警告都是文件原有问题。
+
+* 最大化时完全显示得下，就不需要滚动条了 安全策略状态底边要和全部应用底部齐平
+已调整：
+
+- 滚动条改为按需显示。
+- 最大化且内容完全显示时，滚动条自动隐藏。
+- 小窗口内容超出时，才显示滚动条。
+- 移除右栏底部占位空间。
+- “安全策略状态”自动填充右栏剩余高度。
+- “安全策略状态”底边与“全部应用”底边保持齐平。
+
+修改位置：[PagePortalMain.qml](C:/Users/2004l/source/repos/caelispect/client/ui/qml/Pages2/PagePortalMain.qml:43)
+
+QML 检查通过。
+** 安全策略状态里的几个矩形高度可以根据界面大小最多减少36像素.这样可以更大程度的不显示滚动条
+已调整为响应式压缩：
+
+- 安全策略区域及内部轮播矩形随窗口高度自动缩短。
+- 最大缩短 36 像素。
+- 缩短到下限后，页面才启用纵向滚动。
+- 无滚动条所需窗口高度由约 950 降至约 914 像素。
+- 最大化时仍自动填充剩余空间，并与“全部应用”底边齐平。
+
+修改位置：[PagePortalMain.qml](C:/Users/2004l/source/repos/caelispect/client/ui/qml/Pages2/PagePortalMain.qml:53)
+
+QML 检查通过。
+
+右侧3个面板再挤小24个像素
+已将右侧三个面板合计再压缩 24 像素：
+
+- 网络隧道状态：减少 8 像素。
+- 设备信息：减少 8 像素。
+- 安全策略状态：减少 8 像素。
+- 同步缩小内部间距和设备信息行高，内容不会越界。
+- 无滚动条所需高度由约 914 降至约 890 像素。
+- 最大化时安全策略仍自动扩展，并与“全部应用”底边齐平。
+
+修改位置：[PagePortalMain.qml](C:/Users/2004l/source/repos/caelispect/client/ui/qml/Pages2/PagePortalMain.qml:53)
+
+* 界面变大时，安全策略状态高度不应该超过200
+已限制“安全策略状态”面板：
+
+- 最小高度：159 像素。
+- 首选高度：190 像素。
+- 最大高度：200 像素。
+- 窗口继续变大时，多余高度由“网络隧道状态”和“设备信息”分担。
+- 安全策略底边继续与“全部应用”底边齐平。
+
+修改位置：[PagePortalMain.qml](C:/Users/2004l/source/repos/caelispect/client/ui/qml/Pages2/PagePortalMain.qml:668)
+
+
+* 界面变大时，设备信息和网络隧道状态底部空白高度太大了，适当增加内部项的间距更妥
+已改为动态内部间距：
+
+- 网络隧道状态：面板变高时，标题、统计项和网关列表之间自动增大间距，最大 38 像素。
+- 设备信息：面板变高时，各信息行之间自动增大间距，最大 18 像素。
+- 小窗口仍保持原来的紧凑间距。
+- 安全策略高度仍不超过 200 像素。
+- 三个面板底边继续与“全部应用”对齐。
+
+修改位置：[PagePortalMain.qml](C:/Users/2004l/source/repos/caelispect/client/ui/qml/Pages2/PagePortalMain.qml:516)

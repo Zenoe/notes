@@ -1,0 +1,6 @@
+* Get-NetIPInterface
+ifIndex InterfaceAlias                  AddressFamily NlMtu(Bytes) InterfaceMetric Dhcp     ConnectionState PolicyStore
+* Get-DnsClientServerAddress | Format-Table InterfaceAlias,InterfaceIndex,AddressFamily,ServerAddresses
+* Get-DnsClient | Format-Table InterfaceAlias,InterfaceIndex,InterfaceMetric,ConnectionSpecificSuffix
+
+* Resolve-DnsName www.doubao.com -Server 1.1.1.1
