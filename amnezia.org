@@ -3,7 +3,7 @@ redactVpnConfigLogs = true;
 redactAuthenticationLogs = true;
 kUseLocalVpnConfiguration = false;
 kUseDebugMockResources
-* terminal info
+* 终端采集
 networkInfo 仅保留真实网卡，排除 WireGuard、VPN、TUN/TAP、Docker、WSL、VMware、Hyper-V、VirtualBox、桥接等虚拟适配器。
 terminalIp 仅从已启用、运行中的真实网卡选择 IPv4，并排除回环与 169.254.x.x 链路本地地址。
 主界面设备网络地址也复用相同筛选规则。
@@ -33,23 +33,47 @@ terminalIp 只会从该真实网卡集合中取得。
 只在主界面/VPN 已连接时探测
 当前 30 秒适合测试阶段；如果预计客户端超过几千台，建议改为 60 秒并增加请求抖动。
 
-* requirements
-** 记住登录状态
-目前没有实际处理。
-现状是：
-checkbox 只绑定了 QML 内存变量 rememberLogin，重启客户端后会丢失。
-登录请求未携带“记住登录状态”字段。
-成功后仅在内存保存 access_token，关闭客户端即失效。
-用户名、密码均未保存；尤其密码不应直接持久化。
-正确做法是：勾选后持久化“用户名 + 服务端签发的可刷新令牌/长期会话令牌”到系统安全存储（Windows Credential Manager、macOS Keychain、Linux Secret Service），下次启动用令牌静默登录。不能保存明文密码。
-是否能实现还取决于服务端登录响应是否提供 refresh_token / rememberMeToken 一类长期凭据；当前代码只读取 access_token。
+* 其他平台没有 Windows 这种独立的 `tunnel service`。
+tunnel.dll need to be loaded in a service
+平台结构是：
 
-** 客户端查运营商通常要把网关 IP 发给第三方 IP 地理位置服务，存在几个问题：
-私有地址（如 192.168.x.x、10.x.x.x）根本没有公开运营商信息。
-公网 IP 的归属数据库可能过期或不准确，结果不稳定。
-引入第三方网络依赖：断网、超时或服务限流会影响界面。
-会泄露用户正在连接的网关地址和使用时间，零信任客户端里不太合适。
-同一网关可能部署在云厂商、专线或企业内网，“运营商”未必有业务意义。
+| 平台 | WireGuard 承载方式 | 是否有独立隧道服务 |
+|---|---|---|
+| Windows | 临时 Windows Service：`CaelispectWGTunnel$Caelispect` | 有 |
+| macOS | 主服务进程内的 `MacOSDaemon` / `wireguard-go` | 没有 |
+| Linux | 主服务进程内的 `LinuxDaemon` / Netlink | 没有 |
+| Android | Android VPN Service | 有系统级 VPN Service，但不是 `CaelispectWGTunnel` |
+| iOS | Network Extension | 有系统级 VPN Extension |
+
+Windows 的特殊流程是：
+
+```text
+Caelispect-service.exe
+    └── 创建 CaelispectWGTunnel$Caelispect
+            └── Caelispect-service.exe /service config
+                    └── tunnel.dll
+```
+
+macOS 和 Linux 的流程更直接：
+
+```text
+Caelispect-service
+    ├── LocalServer
+    ├── IPC 服务
+    └── MacOSDaemon / LinuxDaemon
+            └── 直接创建和维护 WireGuard 隧道
+```
+
+原因是 Windows 的 WireGuard 实现依赖 `tunnel.dll` 提供的 Windows Tunnel Service 模式。为了创建虚拟网卡、处理系统权限和服务生命周期，WireGuard 官方 Windows 集成通常会把隧道放到独立 Windows Service 中。
+
+Linux 使用 Netlink，macOS 使用 `wireguard-go` 的 UAPI socket，因此可以由主服务内部的 daemon 直接管理，不需要额外创建一个类似 Windows Service 的进程。
+
+所以当前的故障恢复逻辑应该区分：
+
+- Windows：同时检查主服务 IPC 和 `CaelispectWGTunnel$Caelispect`。
+- macOS/Linux：主要检查主服务 IPC、daemon 状态、虚拟网卡状态和 WireGuard 握手。
+- Android/iOS：由系统 VPN Service 或 Network Extension 的生命周期回调判断状态。
+
 * UI
 ** color
 主色 产品主色调、背景 #6DAFE9
@@ -129,20 +153,8 @@ AuthController.authenticated = true
 也就是说，SPA 成功后 `configureGateway()` 设置 `AuthController.active=true`，界面自动从 SPA 页切到登录页；登录成功设置 `authenticated=true`，自动进入 VPN 连接页；WireGuard 连接成功设置 `PortalController.connected=true`，自动显示主界面。
 
 * todo
-终端是否启用文件共享服务
-终端是否开启系统防火墙
-终端是否启用远程桌面服务
-
-
-vpn 连接长时间超时退出
-虚拟网卡禁用，关闭wifi 都会导致 vpn 一直停在正在连接状态
-
-检测服务是否正常
 清理服务，配置，虚拟网卡工具
-
-短信认证
-工作台资源管理
-日志采集
+重连太多次后放弃重试了，要自动退出到登录界面吧
 
 * xxxUiController
 xxxUiController 可以简单理解为：
@@ -207,8 +219,8 @@ ImportUiController::extractConfigFromFile()
     ↓
 ImportController::extractConfigFromData()
 见：
-[importUiController.cpp (line 34)](C:/Users/2004l/source/repos/amnezia-client/client/ui/controllers/importUiController.cpp:34)
-[importController.cpp (line 71)](C:/Users/2004l/source/repos/amnezia-client/client/core/controllers/selfhosted/importController.cpp:71)
+[importUiController.cpp (line 34)]
+[importController.cpp (line 71)]
 extractConfigFromData() 会先判断配置类型：
 configType = checkConfigFormat(config);
 如果是 WireGuard 或 AmneziaWG：
@@ -379,9 +391,9 @@ status
 logs
 cleanlogs
 对应代码：
-[`client/mozilla/localsocketcontroller.cpp`](C:\\Users\\2004l\\source\\repos\\amnezia-client\\client\\mozilla\\localsocketcontroller.cpp)
+[`client/mozilla/localsocketcontroller.cpp`]
 被这里使用：
-[`client/core/protocols/wireGuardProtocol.cpp`](C:\\Users\\2004l\\source\\repos\\amnezia-client\\client\\core\\protocols\\wireGuardProtocol.cpp)
+[`client/core/protocols/wireGuardProtocol.cpp`]
 ** networkwatcher.*
 统一封装网络变化检测：
     Wi-Fi 切换；
@@ -412,7 +424,7 @@ macOS ping；
 DNS fallback ping。
 
 PingHelper 被系统服务使用，用于网络检测和连接状态判断。
-** shared/
+** shared
 通用基础类型：
 IPAddress：IP 地址解析和比较；
 LeakDetector：调试内存泄漏检测；
@@ -456,31 +468,10 @@ QML
  → PlatformDaemon
  → WireGuard interface
 
-** 能不能删除？
-不能直接删除。
-至少这些功能依赖它：
-桌面 WireGuard/AmneziaWG 连接；
-daemon socket 通信；
-网络变化重连；
-系统唤醒检测；
-Ping 和网络可达性检测；
-服务端的 NetworkWatcher 和 PingHelper。
-如果要替换，需要同时重写：
-ControllerImpl 抽象；
-LocalSocketController；
-NetworkWatcher；
-PingSender/PingHelper；
-WireguardProtocol 的调用方式；
-service 端对应的事件和 socket 协议。
-所以，mozilla/ 可以理解为：
-从 Mozilla VPN/WireGuard 生态继承而来的跨平台 VPN 后端基础层，负责“如何控制和监测 VPN”，而不是负责业务 UI 或具体操作系统网卡实现。
-
 * build
 deploy\build.bat --installer wix
-C:\Users\2004l\source\repos\amnezia-client> .\deploy\build.bat
 ** garbled char: chcp.com 65001 in cmd to change encoding to be utf8
 ** build err:
-C:\Users\2004l\.conan2\p\b\openvfecda7e6e0317\b\src\openvpnmsica\openvpnmsica.c(1,1): error C2220: 以下警告被视为错误 [C:\Users\2004l\.conan2\p\b\openvfecda7e6e0317\b\build\src\openvpnmsica\openvpnmsica.vcxproj]
 C:\Users\2004l\.conan2\p\b\openvfecda7e6e0317\b\src\openvpnmsica\openvpnmsica.c(1,1): warning C4819: 该文件包含不能在当前代码页(936)中表示的字符。请将该文件保存为 Unicode 格式以防止数据丢失 [C:\Users\2004l\.conan2\p\b\openvfecda7e6e0317\b\build\src\openvpnmsica\openvpnmsica.vcxproj]
 
 explain: The MSVC compiler is treating a Unicode character warning as an error in openvpnmsica.c because your system uses code page 936 (GBK/Chinese Simplified).
@@ -503,7 +494,6 @@ powershell$env:CFLAGS="/utf-8"
 $env:CXXFLAGS="/utf-8"
 cmake --build . --config Release
 
-
 *** install Qt6RemoteObjects Core5Compat
 MaintenanceTool.exe choose Add or remove components is disabled（update itself if Add or remove components is disabled)
 Navigate to your Qt version: check Qt 5 Compatibility module, Qt Remote Objects
@@ -519,12 +509,6 @@ sc.exe create AmneziaVPN-service `
   obj= LocalSystem `
   DisplayName= "AmneziaVPN Tunnel Service"
 
-
-sc.exe create AmneziaVPN-service `
-  binPath= '"C:\Users\2004l\source\repos\amnezia-client\out\build\X64-Debug\service\server\AmneziaVPN-service.exe"' `
-  start= demand `
-  obj= LocalSystem `
-  DisplayName= "AmneziaVPN Tunnel Service"
 ** 启动服务失败
  sc.exe start AmneziaVPN-service 启动失败，1053，因为确实QT依赖
  把 Qt 所需 DLL 复制到 exe 同目录，例如 Qt6Core.dll、Qt6Network.dll；
@@ -532,42 +516,11 @@ sc.exe create AmneziaVPN-service `
 --compiler-runtime 会复制 MSVC 运行库 DLL。
 
 ** 使用windeployqt.exe 部署 AmneziaVPN-service.exe
-
   $exe = "C:\Users\2004l\source\repos\amnezia-client\out\build\release\service\server\AmneziaVPN-service.exe"
 & "D:\Qt\6.10.3\msvc2022_64\bin\windeployqt.exe" `
   --release `
   --compiler-runtime `
   $exe
-
-
-  $exe = "C:\Users\2004l\source\repos\amnezia-client\deploy\build\service\server\Release\AmneziaVPN-service.exe"
-& "C:\Qt\6.x.x\msvc2022_64\bin\windeployqt.exe" `
-  --release `
-  --compiler-runtime `
-  $exe
-* crop 如何验证已经删除了那些东西呢
-在界面里进入“服务器设置/添加容器”
-现在协议列表应只剩：
-WireGuard
-AmneziaWG / AWG
-AWG2（如果该平台显示）
-原先约定保留的辅助服务，如 DNS、SFTP、SOCKS5、MTProxy、Telemt
-OpenVPN、XRay、IKEv2、IPsec、Tor 等不应再出现在新建容器列表中。
-查看编译产物依赖
-Windows 构建的 Conan 依赖现在只有：
-awg-windows
-win-split-tunnel
-wintun
-libssh
-openssl
-zlib
-不再有 OpenVPN、XRay、tun2socks、TAP 相关依赖。
-查看源码文件是否还存在
-执行：
-rg --files client recipes service |
-  rg -i "openvpn|xray|ikev2|ipsec|tun2socks|vless|vmess|trojan|shadowsocks"
-协议实现文件已经没有输出。当前扫描中看到的旧协议文字主要来自 client/translations/*.ts，这是历史翻译缓存，不代表功能仍被编译进去。
-
 * deploy
 deploy\build.bat --installer wix --msi-only
 
@@ -621,8 +574,6 @@ SPA UDP 端口固定为 16888
 SPA 是“隐藏入口/临时放行”机制，不是完整零信任体系。
 零信任的主体是：身份认证、设备身份、资源级策略、短会话凭证、持续授权与审计。
 ** 过程
-当前 SPA 连接过程的界面提示如下：
-
 1. 输入校验失败
    - `请输入零信任地址`
    - `零信任地址格式无效，请输入域名或 IP 地址`
@@ -633,8 +584,6 @@ SPA 是“隐藏入口/临时放行”机制，不是完整零信任体系。
 
 3. UDP 请求与重试
    - `正在发送 SPA 请求（1/3）…`
-   - `正在发送 SPA 请求（2/3）…`
-   - `正在发送 SPA 请求（3/3）…`
 
 4. 成功
    - `正在连接零信任安全网关…`
@@ -654,40 +603,7 @@ SPA 是“隐藏入口/临时放行”机制，不是完整零信任体系。
    - `环境安全检查未完成，正在进入登录…`
    - `SPA 模块初始化失败`
 
-对应实现在 [spaUiController.cpp](C:/Users/2004l/source/repos/caelispect/client/spa/src/spaUiController.cpp)。
-** SPA 应保护：
-Gateway 的 SSH、堡垒机、Kubernetes API、数据库运维入口
-自托管控制面的管理员入口
-紧急修复的 Break-glass 通道
-旧式、静态公网 WireGuard 网关（如果你仍保留这一类网关）
-** SPA 不应替代：
-OIDC/SSO 与 MFA
-用户、设备、资源的授权策略
-WireGuard 密钥轮换
-Gateway 侧的访问控制和审计
-Kill Switch、DNS/IPv6 防泄漏
-** 如果你确实需要为传统 WireGuard 网关加 SPA，可按下面实现：
-网关默认 DROP，不直接暴露 SSH 和管理端口。
-SPA 验证服务校验单包中的签名/加密、时间窗、jti 重放保护、设备状态和授权范围。
-验证通过后，向 nftables 动态写入一个短 TTL 放行规则。
-TTL 建议 30–60 秒；只放行指定源地址到指定端口。
-放行后仍要经过 WireGuard 或 SSH 的正常身份认证与资源策略。
-所有放行、拒绝、超时与重放事件写入审计系统。
-** ticket
-是 SPA 服务端返回的。
-客户端先向 SPA 的 UDP 服务请求登录入口；成功响应里的 spaTicket 会作为 X-SPA-Ticket HTTP 请求头发送给登录网关。
-它的作用是证明：
-客户端已通过 SPA 零信任准入；
-当前客户端被允许访问该登录网关；
-请求与本次 SPA 响应关联，避免未经过 SPA 的客户端直接访问登录接口。
-按你给的协议，它有效期 60 秒且单次使用。服务端因此需要校验 ticket 的签名/状态、是否过期、是否已使用，以及是否与请求的网关和客户端身份匹配。
-客户端请求登录网关的第一个“受 SPA 保护”的 HTTP 接口时，在请求头带上
-X-SPA-Ticket: {spaTicket}
-网关验证通过后，ticket 立即作废；后续认证请求应依赖网关建立的预登录会话（通常是 Cookie 或服务端 session），不应重复使用该 ticket。
-用户登录成功后，改用 Authorization: Bearer {access_token} 访问资源、注销等认证接口。
-
-/auth/external/providers 是 SPA 成功后的第一个网关请求，因此它会携带并消费 ticket。若网关没有在该响应中建立预登录会话，后续 /auth/captcha、/auth/login 就会报 ticket 无效
-
+对应实现在 [spaUiController.cpp]
 * login
 账号密码登录当前会出现的提示如下。
 
@@ -754,12 +670,6 @@ cmake --build build --config RelWithDebInfo
 注意：Visual Studio / MSBuild 这种多配置生成器，真正决定输出的是：
 --config RelWithDebInfo
 CMAKE_BUILD_TYPE 对 VS 生成器通常不是关键，但一起改掉更稳，避免脚本里其他逻辑继续按 Release 找路径。
-* authorization
-客户端 App
-  -> OIDC/SSO/MFA 登录
-  -> 控制平面鉴权/策略
-  -> 下发 WireGuard peer 配置
-  -> 建立隧道
 
 * AppSettingsRepository
 SecureServersRepository
@@ -768,7 +678,7 @@ SecureServersRepository
 SecureAppSettingsRepository
     管应用设置、DNS、分流、开关、网关环境、本机状态
 
-    主要配置类型如下。
+主要配置类型如下。
 1. 语言和 UI 状态
 包括：
 getAppLanguage()
@@ -1219,7 +1129,6 @@ Protocol 决定“这个服务使用什么网络协议”。
   "authProof": "optional-base64url-proof"，
 “deviceId":  // 这个为设备(PC)唯一标识，是不是可以取硬件特征码
 }
-\
 
 * Amnezia tunnel.dll
 Windows 的 tunnel.dll 源码不直接放在主工程源码树里。
@@ -1235,10 +1144,6 @@ client/platforms/windows/daemon/windowsdaemontunnel.cpp 只是加载并调用 tu
 当前仓库里只保留了“如何下载/构建/打包它”的 recipe
 你看到的 AmneziaWG 管道命名大概率是在那个外部 amneziawg-windows 源码里编译进去的
 所以如果要彻底改成 CaelispectWG，不是只改本工程 C++ 代码，还要 fork/patch amneziawg-windows，重新构建 tunnel.dll，并让 Conan recipe 使用你的 fork 或本地补丁。当前更稳的做法是：内部管道名继续兼容 AmneziaWG，外部产品名显示 Caelispect。
-
-* daemon
-Caelispect-service 是常驻的特权后台服务；CaelispectWGTunnel$Caelispect 是它在连接 Windows WireGuard/AmneziaWG 隧道时临时创建的按需服务。
-断开连接后，程序会停止并删除这个临时服务，所以 sc query 在未连接时显示不存在是正常的。
 
 * gateway
 网关不是 VPN 隧道服务器，也不负责 WireGuard 连接。它是客户端访问“官方在线服务”的中转入口；在当前精简后的代码里，它实际只用于检查客户端更新。
@@ -1372,10 +1277,205 @@ powershell -ExecutionPolicy Bypass -File .\devtools\log-viewer\run.ps1
   --log "D:\收到的日志\Caelispect.log" `
   --log "D:\收到的日志\Caelispect-service.log"
 
+* macos
+如果Qt 装在常规位置，比如 ~/Qt/6.10.3/macos，也可以不传 QT_ROOT_PATH
+export QT_ROOT_PATH="$HOME/Qt/6.10.3"
+./deploy/build.sh -t macos --installer all
+这里 all 在 macOS 会转换成 productbuild。
+
+./deploy/build.sh -t macos 没有--installer 就直接生成可执行文件（client,service)
+注意两个分支别混：
+./deploy/build.sh -t macos
+这是普通 macOS，MACOS_NE 为空，走 service + wireguard-go。
+./deploy/build.sh -t macos-ne
+这是 Network Extension 路线，会设置 -DMACOS_NE=TRUE，生成器也改成 Xcode，依赖会走 awg-apple。你现在要验证的普通 macOS 清理 AWG Go 改造，应该用 -t macos
+
+** cpack error (--sign "" --keychain "")
+'NSInvalidArgumentException', reason: '*** -[NSString fileSystemRepresentation]: Cannot form file system representation of empty string'
+cmake/CPackOptions.cmake 无条件设置了空的签名参数：
+--sign "" --keychain ""
+pkgbuild 不接受这种空参数，因此触发：
+-[NSString fileSystemRepresentation]: Cannot form file system representation of empty string
+
+- 修改 CPackOptions.cmake
+  不为空时才设置 CODESIGN_INSTALLER_SIGNATURE CODESIGN_INSTALLER_KEYCHAIN
+
+- 如果需要正式签名，设置:
+export CODESIGN_INSTALLER_SIGNATURE="Developer ID Installer: ..."
+export CODESIGN_INSTALLER_KEYCHAIN="$HOME/Library/Keychains/login.keychain-db"
+
+./deploy/build.sh -t macos --installer productbuild
+
+** pkg 安装包签名
+CODESIGN_INSTALLER_SIGNATURE CODESIGN_INSTALLER_KEYCHAIN
+这两个变量是给 **macOS 安装包签名** 用的，主要被 CPack 的 `productbuild` / `pkgbuild` 流程消费。
+
+对应关系是：
+
+| 变量 | 转成 CPack 变量 | 最终用到的命令参数 |
+|---|---|---|
+| `CODESIGN_INSTALLER_SIGNATURE` | `CPACK_PRODUCTBUILD_IDENTITY_NAME`、`CPACK_PKGBUILD_IDENTITY_NAME` | `pkgbuild --sign ...` / `productbuild --sign ...` |
+| `CODESIGN_INSTALLER_KEYCHAIN` | `CPACK_PRODUCTBUILD_KEYCHAIN_PATH`、`CPACK_PKGBUILD_KEYCHAIN_PATH` | `pkgbuild --keychain ...` / `productbuild --keychain ...` |
+
+也就是说，它们签的是 `.pkg` 安装包，不是签 `.app`、可执行文件、dylib 的。普通二进制 / app 签名一般走另一组变量，比如 `CODESIGN_SIGNATURE`、`CODESIGN_KEYCHAIN`。
+
+`CODESIGN_INSTALLER_SIGNATURE` 应该填类似：
+
+```bash
+Developer ID Installer: Company Name (TEAMID)
+```
+
+注意这里是 `Developer ID Installer` 证书，不是 `Developer ID Application`。后者用于签 `.app` 和二进制，前者用于签安装包。
+
+`CODESIGN_INSTALLER_KEYCHAIN` 是可选的 keychain 路径，比如 CI 里用临时 keychain 时才需要指定。你本机证书在默认登录 keychain 里时，通常可以不填。
+
+如果没有开发者账号/证书，本地构建安装包应该允许不签名。之前报错里出现：
+
+```bash
+--sign "" --keychain ""
+```
+
+问题点不是“没证书”本身，而是空字符串也被传给了 `pkgbuild`，它会把 `--keychain ""` 当成一个空路径处理，然后崩在 PackageKit。正确行为应该是没配置时完全不要传 `--sign` / `--keychain`。
+
+** build 慢
+有，当前 `./deploy/build.sh -t macos` 慢主要慢在三块：CMake/Conan 配依赖、Qt/C++ 全量编译、最后打包/签名。加速优先级我建议这样排：
+
+1. **不要每次用 `-f`**
+
+`-f` 会删掉整个 build 目录，等于每次全量重来。日常改代码时用：
+
+```bash
+./deploy/build.sh -t macos -b "$PWD/out/build/macos-release"
+```
+
+只有 CMake 缓存乱了、依赖切换了、或者从 `MACOS_NE` 切回普通 macOS 时，才用：
+
+```bash
+./deploy/build.sh -t macos -b "$PWD/out/build/macos-release" -f
+```
+
+2. **用 Ninja 替代默认 Unix Makefiles**
+
+脚本 macOS 默认是 `Unix Makefiles`，可以手动指定 Ninja，通常会快不少：
+
+```bash
+./deploy/build.sh -t macos \
+  -g Ninja \
+  -b "$PWD/out/build/macos-release"
+```
+
+如果你已经用 Makefiles 配过这个 build 目录，换生成器要换一个新目录，或者加一次 `-f`：
+
+```bash
+./deploy/build.sh -t macos \
+  -g Ninja \
+  -b "$PWD/out/build/macos-ninja-release" \
+  -f
+```
+
+3. **开发时别打包**
+
+只编 client/service：
+
+```bash
+./deploy/build.sh -t macos -g Ninja -b "$PWD/out/build/macos-dev"
+```
+
+需要 `.pkg` 时再跑：
+
+```bash
+./deploy/build.sh -t macos -g Ninja -b "$PWD/out/build/macos-dev" --installer productbuild
+```
+
+4. **用 Debug 或 RelWithDebInfo 做日常开发**
+
+Release 优化编译通常更慢。你可以这样：
+
+```bash
+CMAKE_BUILD_TYPE=Debug ./deploy/build.sh -t macos \
+  -g Ninja \
+  -b "$PWD/out/build/macos-debug"
+```
+
+或者：
+
+```bash
+CMAKE_BUILD_TYPE=RelWithDebInfo ./deploy/build.sh -t macos \
+  -g Ninja \
+  -b "$PWD/out/build/macos-relwithdebinfo"
+```
+
+5. **装 `ccache` 或 `sccache`**
+
+macOS 上：
+
+```bash
+brew install ccache
+```
+
+然后配置时加：
+
+```bash
+CMAKE_C_COMPILER_LAUNCHER=ccache \
+CMAKE_CXX_COMPILER_LAUNCHER=ccache \
+./deploy/build.sh -t macos -g Ninja -b "$PWD/out/build/macos-dev"
+```
+
+不过当前 `build.sh` 还没有把这两个变量传进 CMake 参数，所以最干净的方式是直接手动 CMake：
+
+```bash
+cmake -S . -B out/build/macos-dev \
+  -G Ninja \
+  -DCMAKE_BUILD_TYPE=Debug \
+  -DCMAKE_PREFIX_PATH="$QT_ROOT_PATH/macos" \
+  -DCMAKE_C_COMPILER_LAUNCHER=ccache \
+  -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+
+cmake --build out/build/macos-dev
+```
+
+6. **第一次 Conan 慢是正常的**
+
+第一次会下载/构建 OpenSSL、`wireguard-go` 等依赖。之后只要 Conan cache 和 build 目录不删，就会快很多。不要频繁清 Conan cache，也别频繁删 `out/build/.../conan`。
+
+我建议你的日常命令改成这个：
+
+```bash
+./deploy/build.sh -t macos \
+  -g Ninja \
+  -b "$PWD/out/build/macos-dev"
+```
+
+需要重新干净构建时才加 `-f`。这一个调整通常就能把“每次像重装厨房”变成正常增量编译。
+
+** CPACK_COMPONENT_CAELISPECT_PLIST
+CPackOptions.cmake
+        ↓
+CPackComponent.cmake  // cmake 的一个模块
+        ↓
+CPACK_COMPONENT_CAELISPECT_PLIST
+        ↓
+pkgbuild --component-plist <component.plist>
+        ↓
+Caelispect.pkg
+
+component.plist 的作用是告诉 macOS 安装器：
+Caelispect.app → /Applications/Caelispect.app
+并设置：
+<key>BundleIsRelocatable</key>
+<false/>
+从而避免 App 被安装器重定位到构建目录。
+
+** uninstall
+sudo bash "/Applications/Caelispect.app/Contents/Resources/uninstall.sh"
+这个脚本会删除 SPA 地址、用户配置，以及钥匙串里的用户名密码。新包不再显示不存在的 .pkg 卸载选项。
 * linux
 ** debug
-vi /var/log/Caelispect/Caelispect-service.log
+/var/log/Caelispect/Caelispect-service.log
 ** deploy
+# webkit2gtk is for dingding qrcode
+sudo apt install libwebkit2gtk-4.0-dev
+
 sudo apt install -y zsh git cmake make gcc g++ ninja-build python3 python3-pip libsecret-1-dev libdbus-1-dev
 
 sudo apt install libopengl-dev libglx-dev libglu1-mesa-dev
@@ -1482,7 +1582,6 @@ $ORIGIN 表示“程序自身所在目录”，即 /opt/Caelispect/bin。这样�
  endif()
 
 ** amez
-
 git clone https://github.com/amnezia-vpn/amnezia-client.git
 cd amnezia-client
 git submodule update --init --recursive
@@ -1749,3 +1848,13 @@ control /name Microsoft.CredentialManager
 增加随机抖动，避免所有客户端整点同时请求
 只在主界面/VPN 已连接时探测
 当前 30 秒适合测试阶段；如果预计客户端超过几千台，建议改为 60 秒并增加请求抖动。
+
+* ssl 22,9 accepted=true
+TLS 证书校验警告
+- 22：HostNameMismatch，当前访问地址与证书的 CN/SAN 不匹配。常见情况是用 IP 访问，但证书只签发给域名。
+- 9：SelfSignedCertificate，证书是自签名，系统默认不信任。
+- accepted=true：客户端当前开发策略允许这两类错误，并调用了忽略证书错误，所以请求仍会继续。
+正式环境建议：
+证书 SAN 包含实际访问的域名/IP
+证书链由客户端信任的 CA 签发
+客户端尽量用证书中的域名访问，不用裸 IP

@@ -67,8 +67,8 @@ git config --global --get http.proxy
 
 git config --global https.proxy ''
 
-git config --global https.proxy http://192.168.1.121:10808
-git config --global http.proxy http://192.168.1.121:10808
+git config --global https.proxy http://192.168.1.20:10808
+git config --global http.proxy http://192.168.1.20:10808
 
 git config --global https.proxy http://127.0.0.1:10808
 git config --global http.proxy http://127.0.0.1:10808

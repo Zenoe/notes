@@ -2,3 +2,6 @@
 “设置”，进入“隐私和安全” > “位置”
 * 关闭edge
 Edge 浏览器。点击右上角 ... (设置及其他)，选择 设置。在左侧菜单点击 系统和性能。关闭 启动增强 开关。关闭 在 Microsoft Edge 关闭后继续运行后台扩展和应用 开关。
+* 卸载小组件
+通过命令行彻底卸载小组件
+winget uninstall MicrosoftWindows.Client.WebExperience_cw5n1h2txyewy

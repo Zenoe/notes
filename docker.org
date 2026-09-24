@@ -67,7 +67,9 @@ m指定说明信息；-a指定用户信息；72f1a8a0e394代表容器的id；xia
 And then start a new container from that image:
 docker run -it xianhu/centos:git /bin/bash
 * proxy
-docker这个程序只是一个控制台程序，用于attach，真正操作docker的是运行在后台的docker daemon，也就是我们需要通过systemctl start docker来启动docker daemon。所以说即使我们设置了环境变量http_proxy，那么也只是针对前台docker console使用，而真正访问pull镜像的确是后台的daemon，因此，需要设置daemon访问proxy。
+docker这个程序只是一个控制台程序，用于attach，真正操作docker的是运行在后台的docker daemon，
+需要通过systemctl start docker来启动docker daemon。设置了环境变量http_proxy，只是针对前台docker console
+真正访问pull镜像的确是后台的daemon，需要设置daemon访问proxy。
 
 mkdir -p /etc/systemd/system/docker.service.d
 vi /etc/systemd/system/docker.service.d/http-proxy.conf

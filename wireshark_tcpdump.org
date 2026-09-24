@@ -10,7 +10,7 @@ tcpdump icmp
 双向 HTTP 流量（与 10.8.0.4 相关）	ip.addr == 10.8.0.4 && http
 ip.dst == 10.8.0.4 && tcp.port == 8080
 
-
+udp && ip.addr == 146.56.248.213
 dns or ip.addr == 180.112.45.180 or ip.addr == 222.186.177.145 or ip.addr == 180.97.246.59
 
 ** Wireshark 保存Filter的删除方法

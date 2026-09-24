@@ -238,6 +238,9 @@ Software/virtual driver with manual IOCTL control? → Use sc create / sc start,
 * windbg
 - 打开dmp文件
 - 设置pdb路径
+  .symfix C:\symbols
+.sympath+ C:\Users\2004l\source\repos\caelispect\out\build\debug\client
+.reload /f
 - !analyze -v
   定位到源码位置
     103:     // Must have write rights

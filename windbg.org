@@ -1,0 +1,61 @@
+!analyze -v ：自动分析崩溃原因。
+
+.ecxr ：切换上下文到异常发生点。
+
+k 或 kv ：查看引发崩溃的函数调用栈。
+
+r ：查看崩溃时的 CPU 寄存器状态。
+
+* rror ntdll                  The system cannot find
+这是正常现象：你只配置了本地 `Caelispect.pdb` 路径，`ntdll.dll` 和 `KERNELBASE.dll` 的 Windows 符号尚未下载。
+在 WinDbg 中执行：
+
+```text
+.symfix C:\symbols
+.sympath+ C:\Users\2004l\source\repos\caelispect\out\build\debug\client
+.reload /f
+!analyze -v
+.ecxr
+k
+```
+
+`.symfix C:\symbols` 会设置微软公共符号服务器，并把系统符号缓存到 `C:\symbols`；之后 `ntdll`、`KERNELBASE` 会自动解析。
+
+再看应用自己的符号是否加载成功：
+
+```text
+lmvm Caelispect
+```
+
+其中应看到类似：
+
+```text
+Pdb: ...\Caelispect.pdb
+Symbols loaded
+```
+
+若仍加载失败，执行：
+
+```text
+!sym noisy
+.reload /f Caelispect.exe
+```
+
+然后把输出以及 `!analyze -v`、`.ecxr`、`k` 的结果发来，就能定位到实际崩溃函数和源码行。
+
+* Sentry Native + Crashpad：本地保存 + 你们自己的上传接口
+Sentry Native + Crashpad 的典型流程是这样：
+1. 程序启动时初始化 Sentry Native
+2. Sentry Native 启动/配置 Crashpad handler
+3. 程序崩溃时，Crashpad 在独立进程里捕获崩溃
+4. 本地生成 minidump，也就是 .dmp
+5. 下次启动或立即由 handler 上传到 Sentry
+6. Sentry 服务器用你上传的符号文件解析调用栈
+7. 你在 Sentry Web 控制台里看崩溃事件、调用栈、系统版本、线程、面包屑日志等
+所以默认模式下，.dmp 会上传到 Sentry 的服务端，主要是在 Sentry 控制台里看。
+不过
+Crashpad 支持把 minidump 提交到 HTTP endpoint。你可以先上传到你自己的后端，再决定是否导入 Sentry 或内部分析系统。这个复杂度比直接 Sentry 高。
+实际我建议按阶段来：
+第一阶段先做“本地 dmp + 日志目录”，快速拿到 Win10 现场崩溃证据。
+第二阶段接 Sentry Native + Crashpad，但 DSN 优先指向自建 Sentry 或你们能接受的数据域。
+第三阶段上传符号文件，确保 Sentry 上能看到可读函数名和源码行号。

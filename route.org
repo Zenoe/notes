@@ -1,0 +1,36 @@
+* windows
+route add 114.114.114.114 mask 255.255.255.255 10.8.0.110 metric 5
+route delete 114.114.114.114
+or more specifically with the mask
+route delete 114.114.114.114 mask 255.255.255.255
+
+* windows del route 114.114.114.114  255.255.255.255            在链路上        10.8.0.228      5
+means:
+Destination: 114.114.114.114 — a specific host route (China's public DNS server)
+Mask: 255.255.255.255 — /32, meaning exactly that one IP
+Gateway: on-link — no next-hop router; the destination is directly reachable
+Interface: 10.8.0.228 — your VPN or tunnel interface (likely OpenVPN, given the 10.8.x.x range)
+Metric: 5
+
+* check if traffic are routed to vnic
+- 192.168.1.218  255.255.255.255            在链路上         10.8.0.10      5
+
+- PowerShell 确认虚拟网卡名称：
+Get-NetIPAddress -IPAddress 10.8.0.10 |
+  Select-Object InterfaceAlias, InterfaceIndex, IPAddress
+- 查看该目标实际选中的路由：
+Get-NetRoute -DestinationPrefix 192.168.1.218/32 | Format-List
+- 测试端口连通性：
+Test-NetConnection 192.168.1.218 -Port 8642 -InformationLevel Detailed
+
+* get particular route on linux
+ ip route get 192.168.1.35
+
+192.168.1.35 dev ens34 src 192.168.1.106 uid 0
+    cache
+    # start wireguard
+ sudo systemctl restart wg-quick@wg0
+ ip route get 192.168.1.35
+
+192.168.1.35 dev wg0 src 10.66.66.1 uid 0
+    cache

@@ -1,0 +1,785 @@
+网关要做NAT
+NAT 至少包含两块：
+1. 出站方向：客户端虚拟地址改成网关内网地址。
+2. 入站方向：内网返回包根据映射还原成客户端虚拟地址。
+
+暂未实现 OCSP 或自动刷新。
+
+* kPacketsPerEpoch 是“单个密钥周期最多允许处理的报文数”，只要持续有流量，最终就可能达到上限。
+但生产环境不应等它真正耗光后才处理，而是：
+1. 软阈值提前换密钥
+   例如达到上限的 70%～90%，或满足时间/字节数条件，就开始建立下一 epoch。
+2. 新旧 epoch 短暂并存
+   接收端同时保留当前和上一 epoch，处理网络乱序和重传；确认新 epoch 生效后，再回收旧密钥。
+3. 达到硬上限必须停止发送
+   如果重协商失败，不能继续使用旧密钥硬发，否则可能造成 nonce/sequence 重用。通常触发重新握手或断线重连。
+4. 每个方向独立计数
+   客户端到网关、网关到客户端应分别维护 epoch + sequence 计数。
+示例：如果：
+kPacketsPerEpoch = 1,000,000
+那么：
+- 1,000 包/秒：约 16.7 分钟耗尽
+- 10,000 包/秒：约 100 秒耗尽
+所以这个值如果是为了 hello-world 测试而设得较小，很快耗尽是正常的。
+生产中通常同时设置三类限制：
+packet_limit = 单 epoch 最大报文数
+byte_limit   = 单 epoch 最大字节数
+time_limit   = 单 epoch 最大存活时间
+实际换密钥条件取三者中先到的一个，例如：
+达到 80% packet_limit
+或达到 byte_limit
+或运行 30 分钟
+因此，生产中 kPacketsPerEpoch 仍然会“耗光”，但业务通常感知不到，因为系统会提前完成 epoch 切换。只有控制通道故障、换密钥失败或达到硬上限时，才应暂停数据流并重连。
+
+* TLCP 控制面， DTLCP 数据面
+目标是符合 GM/T 0024 + TCP：用 TLCP
+目标是符合 GM/T 0024 + UDP：用 DTLCP/国密 DTLS 类方案
+目标只是数据包加密：SM4-GCM 自定义格式可以，但通常不等于符合 0024
+
+(如果你是 TCP 通信：应研究/采用 TLCP，也常被叫“国密 SSL/TLS”
+如果你是 UDP 通信：才对应研究 DTLCP，也就是国密版 DTLS 思路)
+
+* 阶段 1：证明“客户端和服务端能对话”
+ClientHello
+→ ServerHello
+** 阶段 2：证明“客户端和服务端能建立逻辑会话”
+ClientHello
+→ ServerHello
+→ AuthenticateRequest
+→ SessionAccepted
+→ NetworkConfig
+→ ClientReady
+→ SessionActive
+
+同时网关从“收到就回复”升级为维护一个简单状态表：
+SessionId
+→ clientNonce
+→ 客户端地址
+→ 当前状态
+状态变化：
+AwaitingAuthentication
+→ AwaitingClientReady
+→ Active
+
+目前还没有实现：
+- TUN；
+- 路由实际安装；
+- IP 包转发；
+- TLS/TLCP；
+- 加密；
+- sequence；
+- 抗重放；
+- 重连；
+- 持久化会话。
+** 阶段 3：证明“逻辑会话能传输数据包”
+Sequence 每个方向单独维护：
+Replay Window UDP可能乱序，所以不能要求严格按顺序到达。
+例如先收到： 1, 3, 2 只要 2 还在允许窗口内，就可以接受。
+
+纯数据报封装与 Sequence
+目标：先不碰真实网卡，手工发送一段 “Hello intranet” 数据，理解数据面。
+数据报：
+TunnelHeader {
+  magic
+  version
+  type = DATA
+  sessionId
+  keyEpoch = 1
+  sequence
+  payloadLength
+}
+
+payload = "Hello intranet"
+服务端打印：
+session=7fd9369e...
+direction=client-to-server
+epoch=1
+sequence=1
+payload=Hello intranet
+需要实现：
+- C→S 与 S→C 各自独立的 sequence；
+- 单调递增；
+- 重复 sequence 丢弃；
+- 允许少量乱序；
+- 过旧 sequence 丢弃；
+- 会话关闭后拒绝数据。
+验收：
+sequence=1 接受
+sequence=2 接受
+重复 sequence=2 拒绝
+sequence=100 后 sequence=1 拒绝
+
+阶段 3 之前
+ClientHello
+→ ServerHello
+→ AuthenticateRequest
+→ SessionAccepted
+→ NetworkConfig
+→ ClientReady
+→ SessionActive
+
+之后：
+
+Client → Gateway: DATA(seq=1, "hello")
+Gateway → Client: DATA(seq=1, "hello back")
+Client → Gateway: DATA(seq=2, "another packet")
+阶段 4 才把：
+Payload = "hello"
+替换成：
+Payload = 从 TUN 读取的完整 IPv4 数据包
+
+* 阶段 5 写“加 TLCP 控制通道”，意思一般是另外新增一条基于 TCP 的控制连接，用来做：
+- 认证/登录
+- 设备注册
+- 会话建立
+- 密钥协商或下发
+- 策略配置
+- 控制命令
+- 状态查询
+- UDP 数据通道参数协商
+
+控制面：已使用 TLCP 加密
+数据面：仍然是明文 UDP
+TUN 转发链路：已经接通，但还未实现国密数据加密
+
+* 阶段5还只是单向认证
+指：只有客户端验证服务端身份，服务端不验证客户端证书。
+
+在你的 TLCP 隧道中，流程是：
+
+```text
+客户端                              服务端
+  │                                   │
+  │── ClientHello ──────────────────>│
+  │<─ ServerHello + 服务端证书 ──────│
+  │                                   │
+  │  用 ca.crt 验证服务端证书          │
+  │  验证服务端 SM2 签名                │
+  │                                   │
+  │── 握手完成，开始传输数据 ────────>│
+```
+
+客户端验证：
+
+- 服务端证书是否由可信 CA 签发
+- 证书是否在有效期内
+- 证书签名是否正确
+- 服务端私钥是否与证书匹配
+- 主机名是否匹配，例如 `gateway.lab`
+
+服务端不要求客户端提供证书，因此客户端只需要：
+
+```text
+ca.crt
+```
+
+不需要：
+
+```text
+client_sign.crt
+client_sign.key
+client_enc.crt
+client_enc.key
+```
+
+优点是配置简单，适合当前 Hello VPN 学习阶段。
+
+缺点是：只要攻击者拿到有效 CA 签发的服务端证书，服务端无法仅凭证书判断具体是哪一个客户端连接。
+
+双向认证则是：
+
+```text
+客户端验证服务端证书
+服务端验证客户端证书
+```
+
+生产环境通常使用双向认证，每个客户端拥有独立证书和私钥，并可通过证书序列号、组织字段或吊销列表识别和撤销客户端。
+
+
+* 阶段 5 和阶段 6 的核心区别是“客户端是否通过证书证明身份”。
+项目	阶段 5	阶段 6
+网关身份认证	客户端验证网关证书	客户端验证网关证书
+客户端身份认证	没有客户端证书认证	网关强制验证客户端证书
+用户身份来源	控制报文里的固定字符串 demo-user	客户端证书的 CN，再与控制报文比对
+证书	主要使用服务端双证书	客户端和服务端都使用签名证书、加密证书
+CRL	没有	启用本地 CRL 撤销检查
+UDP 数据面	明文	仍然明文
+主要目标	跑通 TLCP 控制通道	建立可信的双向身份认证
+* stdbuf -o0 -e0 ./build/hello-vpn-gateway 4433
+意思是：
+- stdbuf：用指定的缓冲策略启动后面的程序
+- -o0：把标准输出 stdout 设为无缓冲
+- -e0：把标准错误 stderr 设为无缓冲
+- ./build/hello-vpn-gateway 4433：真正运行的服务端程序
+所以加了以后，服务端每次 std::cout / std::cerr 打印都会立刻显示出来。
+没加的时候，服务端输出可能被 C/C++ 运行库缓存起来，尤其是程序跑在后台、管道、某些 IDE、脚本、容器、systemd 里时。日志不是没产生，而是暂时攒在缓冲区里，等缓冲区满了或程序退出才刷出来。
+
+代码层面也可以解决，比如服务端启动时加一行：
+std::cout.setf(std::ios::unitbuf);
+std::cerr.setf(std::ios::unitbuf);
+或者每次关键日志后用：
+std::cout << "activated session=" << sessionKey << std::endl;
+std::endl 会换行并刷新；但长期看我更建议服务端初始化时统一开启 unitbuf，这样教学阶段日志更直观。
+
+* 消息三个层次
+`ClientReady` 和 `SessionActive` 不是 TLCP、TLS 或 GM/T 0024 中规定的固定消息名称，也不是所有 SSL VPN 都必须有的消息。
+它们是我们前面设计的“自研 VPN 应用层状态消息”。
+
+### 1. TLCP/TLS 握手消息
+
+这些属于密码协议本身，例如：
+
+ClientHello
+ServerHello
+Certificate
+ServerKeyExchange
+CertificateRequest
+ClientKeyExchange
+Finished
+
+它们由 Tongsuo/TLCP 库处理，不能随意改名或省略关键步骤。
+
+### 2. SSL VPN 业务控制消息
+
+这些用于：
+
+用户认证
+分配虚拟IP
+下发路由和DNS
+建立数据通道
+换钥
+心跳
+断开
+
+具体消息名称、编码格式、字段通常由 VPN 产品协议或实现定义，不一定叫：
+
+AuthenticateRequest
+SessionAccepted
+NetworkConfig
+ClientReady
+SessionActive
+
+### 3. 隧道数据报
+
+这是实际承载 IP 包的部分，例如：
+
+SessionId
+KeyEpoch
+Sequence
+Encrypted IP packet
+Authentication Tag
+
+它与 TLCP握手、业务控制消息也是不同层次。
+
+## `ClientReady` 的作用
+
+`ClientReady` 是一个“客户端已经完成本地配置”的确认消息。
+
+流程是：
+
+服务端认证成功
+→ 服务端分配 10.2.0.2
+→ 服务端下发路由和 DNS
+→ 客户端创建 TUN、配置地址、安装路由
+→ 客户端发送 ClientReady
+→ 服务端允许数据通道进入 Active
+
+它不是密码学握手必须项，但在全隧道 VPN 中很有用，因为服务端可以确认客户端确实已经准备好接收数据。
+
+否则可能出现：
+
+服务端认为连接已建立
+客户端还没有创建 TUN
+服务端已经开始发数据
+数据包被客户端丢失
+
+如果你想简化 Hello World，完全可以删除 `ClientReady`，流程变成：
+
+ClientHello
+→ ServerHello
+→ AuthenticateRequest
+→ SessionAccepted + NetworkConfig
+→ 直接 Active
+
+## `SessionActive` 的作用
+
+`SessionActive` 是服务端告诉客户端：
+
+认证完成
+配置已接受
+服务端现在允许发送和接收 VPN 数据
+
+它本质上是状态通知，不是必须的密码协议消息。
+
+如果客户端收到 `NetworkConfig` 就可以直接认为会话生效，那么也可以不发送 `SessionActive`：
+
+SessionAccepted + NetworkConfig
+→ 客户端本地配置完成
+→ 客户端直接开始发送 DATA
+
+不过保留它有两个优点：
+
+- 客户端和服务端状态更容易对齐；
+- 后续增加异步策略下发、数据通道绑定、硬件密码模块初始化时更容易扩展。
+
+## 对当前学习版本的建议
+
+阶段 2 可以保留：
+
+```text
+ClientHello
+ServerHello
+AuthenticateRequest
+SessionAccepted
+NetworkConfig
+ClientReady
+SessionActive
+```
+
+因为你现在的目标是理解完整状态流转。
+
+进入阶段 3 后，建议明确划分状态：
+
+```text
+控制面：
+ClientHello
+ServerHello
+AuthenticateRequest
+SessionAccepted
+NetworkConfig
+ClientReady
+SessionActive
+Rekey
+Disconnect
+
+数据面：
+DATA(SessionId, KeyEpoch, Sequence, Payload)
+PING/PONG
+```
+
+## 如果以后做正式协议
+
+正式实现时，不应直接说：
+
+```text
+ClientReady 是 GM/T 0024 必须消息
+```
+
+正确说法应是：
+
+```text
+ClientReady 是本产品定义的 VPN 应用层控制消息，
+用于确认客户端完成虚拟接口和路由配置。
+```
+
+至于是否符合 GM/T 0024、GM/T 0128，必须按照标准原文和检测机构确认的协议边界实现。标准要求的是行为、认证、密钥、工作密钥更新、数据保护等，不一定规定你必须使用这些英文消息名。
+
+所以总结一下：
+
+```text
+ClientReady：可选的客户端本地配置完成确认
+SessionActive：可选的服务端会话激活通知
+```
+
+它们不是 TLCP/TLS 必须消息，也不是固定的国密协议消息名称。
+
+* const std::uint64_t bit = std::uint64_t{1} << distance;
+This is a uint64_t initialized with the value 1. Using the Type{value} braced-init syntax (rather than a plain 1) matters here — it forces the literal 1 to be treated as a 64-bit value before the shift happens.
+braces{} 把1变成64位
+
+std::uint64_t bit = 1 << distance;
+the literal 1 would default to int (typically 32 bits). If distance is 32 or greater, 1 << distance is undefined behavior
+* gateway and client
+客户端是把发往内网的数据路由到tun, 网关是把内网要发往客户端的数据路由到网关的tun是吗
+
+是的，可以这么理解：**客户端和网关两边确实是镜像关系**，只是方向相反、路由目标不同。
+
+客户端侧：
+
+```text
+应用访问内网地址
+  -> 本机路由表判断：内网网段走 tun0
+  -> 内核把 IP 包投递给 tun0
+  -> 客户端程序 read(tun_fd)
+  -> 加隧道头发给网关
+```
+
+网关侧：
+
+```text
+内网服务返回客户端虚拟 IP
+  -> 网关/内网路由判断：客户端虚拟网段走 tun0
+  -> 内核把 IP 包投递给 tun0
+  -> 网关程序 read(tun_fd)
+  -> 加隧道头发给客户端
+```
+
+所以核心对称关系是：
+
+```text
+客户端：把“去内网”的包路由到自己的 TUN
+网关：把“去客户端虚拟网段”的包路由到自己的 TUN
+```
+
+不过有一个重要区别：**网关还承担转发角色**。
+
+客户端通常只关心本机应用发出的包；网关则同时要处理两类方向：
+
+```text
+客户端 -> 网关 -> 内网
+内网 -> 网关 -> 客户端
+```
+
+如果是路由模式，网关和内网需要知道：
+
+```text
+客户端虚拟网段，比如 10.8.0.0/24，要走网关
+```
+
+如果是 NAT 模式，内网机器不需要知道客户端虚拟网段。内网只看到请求来自网关内网 IP，返回包先回到网关，再由网关根据 NAT 状态和隧道会话发回客户端。
+
+所以你的理解是对的，但更精确地说：
+
+> 客户端把“发往内网”的包路由到客户端 TUN；网关把“发往客户端虚拟地址”的包路由到网关 TUN。网关再把从 TUN 读到的这些返回包封装后发回对应客户端。
+
+** client 2 两个相反方向的数据通路
+服务端/隧道接收
+    ↓ 解密、解封装
+    ↓
+写入 TUN
+    ↓
+操作系统网络协议栈
+    ↓
+应用程序收到数据
+以及：
+应用程序产生数据
+    ↓
+操作系统路由到 TUN
+    ↓
+客户端从 TUN 读取
+    ↓
+加密、封装为国密隧道/WireGuard 数据
+    ↓
+发送到服务端
+* 对 UDP 来说，recvfrom() 一次接收的是一个完整 datagram，不是字节流。
+如果客户端发了一个 2049 字节的 UDP 包，而你的 buffer 只有 2048：
+- recvfrom() 会返回 2048
+- 多出来的 1 字节会被丢弃
+- 下一次 recvfrom() 不会读到那 1 字节
+- 下一次读到的是下一个 UDP 包
+也就是说 UDP 包不会被拆成多次 recvfrom() 返回。
+如果你需要检测是否被截断，可以用 recvmsg() 并检查 MSG_TRUNC 标志，或者把 buffer 设得足够大。UDP 单包理论最大载荷大约是 65507 字节，但实际网络里建议远小于 MTU，常见是 1200 或 1400 字节以内，避免 IP 分片
+
+* ca crt key
+crt 可以充当公钥的作用
+里面通常包含：
+- 公钥
+- 证书持有者信息
+- 有效期
+- 签发机构
+- CA 的数字签名
+它的作用是：证明“这个公钥属于谁”。
+证书可以公开给别人，不需要保密。
+
+key 是与证书中公钥配对的私密密钥。
+
+** ca.crt 是什么
+CA 可以理解为“受信任的证件签发机构”。
+服务器验证客户端时，会检查：
+client.crt 是否由我信任的 CA 签发？
+客户端验证服务器时，也会检查：
+server.crt 是否由我信任的 CA 签发？
+所以双方通常都需要保存：
+ca.crt
+ca.crt 是公开的 CA 证书，不是私钥。
+
+** CA 需要自己搭建
+或者使用公司已有 CA。现在什么都没有，适合先为本地实验搭建一个自签名 CA。
+
+Tongsuo 的 TLCP 服务端通常需要“双证书”：
+
+- 签名证书：`server_sign.crt/key`
+- 加密证书：`server_enc.crt/key`
+
+客户端证书同理，但当前阶段代码的客户端只校验服务端 CA，因此暂时不要求：
+
+- `client_sign.crt/key`
+- `client_enc.crt/key`
+
+官方文档也采用这种“签名证书 + 加密证书”的配置方式：[Tongsuo TLCP 使用手册](https://www.tongsuo.net/docs/features/TLCP/)。
+
+在 Linux/Tongsuo 环境中，可以按下面步骤生成实验用证书：
+mkdir -p certs
+cd certs
+
+生成 CA：
+openssl ecparam -genkey -name SM2 -out ca.key
+
+openssl req -x509 -new -key ca.key \
+  -sm3 -days 3650 \
+  -subj "/C=CN/O=Hello VPN/CN=Hello VPN Test CA" \
+  -out ca.crt
+
+生成服务端签名证书：
+openssl ecparam -genkey -name SM2 -out server_sign.key
+
+openssl req -new -key server_sign.key \
+  -subj "/C=CN/O=Hello VPN/CN=gateway.lab" \
+  -out server_sign.csr
+
+openssl x509 -req -in server_sign.csr \
+  -CA ca.crt -CAkey ca.key -CAcreateserial \
+  -days 825 -sm3 \
+  -extfile <(printf "basicConstraints=CA:FALSE\nkeyUsage=digitalSignature\nsubjectAltName=DNS:gateway.lab,IP:192.0.2.1") \
+  -out server_sign.crt
+
+生成服务端加密证书：
+openssl ecparam -genkey -name SM2 -out server_enc.key
+
+openssl req -new -key server_enc.key \
+  -subj "/C=CN/O=Hello VPN/CN=gateway.lab" \
+  -out server_enc.csr
+
+openssl x509 -req -in server_enc.csr \
+  -CA ca.crt -CAkey ca.key -CAcreateserial \
+  -days 825 -sm3 \
+  -extfile <(printf "basicConstraints=CA:FALSE\nkeyUsage=keyEncipherment\nsubjectAltName=DNS:gateway.lab,IP:192.0.2.1") \
+  -out server_enc.crt
+
+然后网关使用：
+server_sign.crt
+server_sign.key
+server_enc.crt
+server_enc.key
+
+客户端使用：
+ca.crt
+
+客户端启动时的 `server-name` 要和证书中的名称一致，例如：
+
+gateway.lab
+
+如果实验环境不能解析 `gateway.lab`，可以在客户端 `/etc/hosts` 中加入：
+192.0.2.1 gateway.lab
+
+这些证书只适合本地实验，不能用于生产环境。生产环境应由正式 CA 签发，并妥善保护 CA 私钥。
+
+* csr
+CSR 是 Certificate Signing Request，中文一般叫“证书签名请求”。
+它的作用是：你生成一对密钥后，把“公钥 + 身份信息”打包成一个请求文件，交给 CA，让 CA 帮你签发 .crt 证书。
+整体关系是：
+你本地生成：
+  server.key        私钥，自己保存，不能泄露
+  server.csr        证书申请文件，发给 CA
+
+CA 处理 CSR 后返回：
+  server.crt        证书，里面包含你的公钥、身份信息、有效期、用途、CA 签名
+  ca.crt            CA 的证书，用来验证 server.crt 是否可信
+CSR 里通常包含：
+公钥
+主体信息，比如 CN、组织名、地区等
+证书用途请求
+你用私钥对这些内容做的签名
+* 铜锁ssl流程
+如果阶段 5 的目标是“TCP 控制通道 + TLCP”，铜锁可以理解成：
+
+> 一个支持国密算法和 TLCP 协议的 OpenSSL 分支。你的程序通过它完成 TLS/TLCP 握手和加密收发，不需要自己实现 SM2、SM3、SM4 或握手协议。
+
+铜锁官方支持 GB/T 38636-2020 TLCP，也就是双证书国密通信协议；在铜锁代码和命令行中，TLCP 通常叫 `NTLS`。 [官方说明](https://github.com/Tongsuo-Project/Tongsuo)
+
+核心流程和普通 OpenSSL 类似：
+
+```cpp
+SSL_CTX* ctx = SSL_CTX_new(NTLS_client_method());
+SSL_CTX_enable_ntls(ctx);
+
+// CA
+SSL_CTX_load_verify_locations(ctx, "ca.crt", nullptr);
+
+// 客户端签名证书
+SSL_CTX_use_sign_certificate_file(
+    ctx, "client_sign.crt", SSL_FILETYPE_PEM);
+SSL_CTX_use_sign_PrivateKey_file(
+    ctx, "client_sign.key", SSL_FILETYPE_PEM);
+
+// 客户端加密证书
+SSL_CTX_use_enc_certificate_file(
+    ctx, "client_enc.crt", SSL_FILETYPE_PEM);
+SSL_CTX_use_enc_PrivateKey_file(
+    ctx, "client_enc.key", SSL_FILETYPE_PEM);
+
+SSL* ssl = SSL_new(ctx);
+SSL_set_fd(ssl, socketFd);
+
+if (SSL_connect(ssl) != 1) {
+    // 握手失败
+}
+
+// 控制消息
+SSL_write(ssl, data, length);
+SSL_read(ssl, buffer, sizeof(buffer));
+```
+
+服务端对应地使用：
+
+```cpp
+SSL_CTX* ctx = SSL_CTX_new(NTLS_server_method());
+SSL_CTX_enable_ntls(ctx);
+
+SSL_CTX_use_sign_certificate_file(ctx, "server_sign.crt",
+                                  SSL_FILETYPE_PEM);
+SSL_CTX_use_sign_PrivateKey_file(ctx, "server_sign.key",
+                                 SSL_FILETYPE_PEM);
+
+SSL_CTX_use_enc_certificate_file(ctx, "server_enc.crt",
+                                 SSL_FILETYPE_PEM);
+SSL_CTX_use_enc_PrivateKey_file(ctx, "server_enc.key",
+                                SSL_FILETYPE_PEM);
+```
+
+这里最重要的是“双证书”：
+
+- 签名证书/私钥：用于身份认证和签名；
+- 加密证书/私钥：用于密钥交换或加密用途。
+
+所以不能简单套普通 TLS 的单个 `cert/key` 配置。铜锁的 NTLS API 就是通过 `SSL_CTX_use_sign_*` 和 `SSL_CTX_use_enc_*` 分别配置两套证书。 [API 示例](https://github.com/openanolis/whitebook-shangmi/blob/master/src/tongsuo_tlcp.md)
+
+阶段 5 的程序结构大致是：
+
+```text
+创建 TCP socket
+    ↓
+connect / accept
+    ↓
+SSL_new()
+    ↓
+SSL_set_fd()
+    ↓
+SSL_connect() 或 SSL_accept()
+    ↓
+TLCP 握手
+    ↓
+SSL_write / SSL_read
+    ↓
+SSL_shutdown()
+```
+
+调试时可以先不用写 C++，用铜锁命令行验证证书和协议：
+
+```bash
+tongsuo s_server -accept 8443 \
+  -cert server_sign.crt \
+  -key server_sign.key \
+  -dcert server_enc.crt \
+  -dkey server_enc.key \
+  -CAfile ca.crt \
+  -enable_ntls
+```
+
+客户端：
+
+```bash
+tongsuo s_client -connect 127.0.0.1:8443 \
+  -enable_ntls -ntls \
+  -sign_cert client_sign.crt \
+  -sign_key client_sign.key \
+  -enc_cert client_enc.crt \
+  -enc_key client_enc.key \
+  -CAfile ca.crt
+```
+
+对你们的项目，建议先把阶段 5 定义为：
+
+```text
+TCP 控制连接
+    ↓
+铜锁 NTLS/TLCP
+    ↓
+认证、密钥协商、配置、控制命令
+```
+
+然后你的业务代码只处理：
+
+```cpp
+SSL_write()
+SSL_read()
+```
+
+而不要再在控制消息外层自行套一层 SM4-GCM。需要注意：铜锁本身解决的是 TLCP 通信实现，不自动保证整个系统就符合 GM/T 0024；证书类型、密码套件、身份认证流程和产品整体范围仍需按协议要求配置。
+
+* tongsuo
+
+Configures the dynamic linker run-time bindings, forcing the system to scan the new configuration file and recognize the Tongsuo libraries.
+to  the Tongsuo library directory into the system-wide search path for the dynamic linker.
+
+    echo /opt/tongsuo/lib64 | sudo tee /etc/ld.so.conf.d/tongsuo.conf
+    sudo ldconfig
+
+** export LD_LIBRARY_PATH
+export LD_LIBRARY_PATH=/opt/tongsuo/lib64${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}
+/opt/tongsuo/bin/openssl version -a
+
+** 相同 namespace 内验证证书握手
+(tongsuo/lib64如果没有加到系统搜索目录，需要执行命令前增加env LD_LIBRARY_PATH=/opt/tongsuo/lib64 )
+(sudo 默认会清除 LD_LIBRARY_PATH。把变量放在 sudo env)
+sudo env LD_LIBRARY_PATH=/opt/tongsuo/lib64 \
+  ip netns exec hvpn-gateway /opt/tongsuo/bin/openssl s_server \
+  -accept 4434 -enable_ntls \
+  -sign_cert server_sign.crt -sign_key server_sign.key \
+  -enc_cert server_enc.crt -enc_key server_enc.key \
+  -cipher ECC-SM2-WITH-SM4-SM3
+
+ sudo env LD_LIBRARY_PATH=/opt/tongsuo/lib64 \
+      ip netns exec hvpn-gateway /opt/tongsuo/bin/openssl s_client \
+  -connect 127.0.0.1:4434 \
+  -enable_ntls -ntls \
+  -cipher ECC-SM2-WITH-SM4-SM3 \
+  -CAfile ca.crt -verify_return_error
+
+  这一步若成功，证明 TLCP 服务端、双证书、CA 链路基本正确。
+
+  这俩命令的测试目标是确认：
+1. Tongsuo 动态库加载正确；
+2. 服务端签名证书和私钥匹配；
+3. 服务端加密证书和私钥匹配；
+4. 客户端能识别 TLCP；
+5. 双方能协商 ECC-SM2-WITH-SM4-SM3；
+6. 客户端能用 ca.crt 验证服务端证书。
+
+
+* read tun packet
+在当前实现中，`tun->readPacket(tunError)` 一次读取的是一个完整的 TUN 数据包。
+
+原因是：
+
+```cpp
+read(fileDescriptor_, buffer.data(), buffer.size())
+```
+
+TUN 设备是“按数据包”提供读写语义的，不像 TCP 那样是字节流。因此：
+
+- 一次 `read()` 返回一个 IP 数据包
+- 返回长度就是该数据包的实际长度
+- 不需要自己根据 IPv4 头部的 `total_length` 字段拼包
+- 也不会把一个 TUN 数据包拆成多次返回
+
+当前缓冲区大小是：
+
+```cpp
+constexpr std::size_t kMaxIpv4PacketSize = 65535;
+```
+
+所以最大可读取约 65535 字节的 IPv4 包。
+
+不过要注意两点：
+
+1. 如果实际数据包大于缓冲区，可能被截断。当前缓冲区已经覆盖 IPv4 最大包长。
+2. `writePacket()` 也假设一次写入完整包；如果返回 short write，会报错。对 Linux TUN 通常应当一次完整写入。
+
+当前代码使用：
+
+```cpp
+IFF_TUN | IFF_NO_PI
+```
+
+因此返回的数据从 IPv4/IPv6 报文头开始，不包含额外的 TUN Packet Information 前缀。

@@ -55,6 +55,50 @@ sudo wg-quick up wg0
 
 systemctl status wg-quick@wg0
 
+* 两份互通的配置
+[Interface]
+Address = 10.66.66.1/24,fd42:42:42::1/64
+ListenPort = 55848
+PrivateKey = mKqM8rvj2tULb/F5GGRh/SvShMYuY312Acj6bBtNEXI=
+PostUp = iptables -I INPUT -p udp --dport 55848 -j ACCEPT
+PostUp = iptables -I FORWARD -i ens34 -o wg0 -j ACCEPT
+PostUp = iptables -I FORWARD -i wg0 -j ACCEPT
+PostUp = iptables -t nat -A POSTROUTING -o ens34 -j MASQUERADE
+PostUp = ip6tables -I FORWARD -i wg0 -j ACCEPT
+PostUp = ip6tables -t nat -A POSTROUTING -o ens34 -j MASQUERADE
+PostDown = iptables -D INPUT -p udp --dport 55848 -j ACCEPT
+PostDown = iptables -D FORWARD -i ens34 -o wg0 -j ACCEPT
+PostDown = iptables -D FORWARD -i wg0 -j ACCEPT
+PostDown = iptables -t nat -D POSTROUTING -o ens34 -j MASQUERADE
+PostDown = ip6tables -D FORWARD -i wg0 -j ACCEPT
+PostDown = ip6tables -t nat -D POSTROUTING -o ens34 -j MASQUERADE
+
+### Client client1
+[Peer]
+#PublicKey = fKtcv3zQ4As+3nDFA2kuY+SbMhHlmyqdWSzcAvv8p0s=
+PublicKey = Cw1A5pfp26EnkqZZH7r7+eEcQ5LzE0pjZUw7Co7FOlY=
+PresharedKey = kjHxP72CwfcJHEXGoBvFeozWWcbEs/96LmKp962xCB0=
+AllowedIPs = 10.66.66.2/32,fd42:42:42::2/128,192.168.1.35/32  ## allow 要有对端虚拟地址
+Endpoint = 192.168.1.137:51820
+#Endpoint = 192.168.1.20:51820
+PersistentKeepalive = 25
+
+-------------------------------------------------------------------------
+[Interface]
+PrivateKey = iAjTPCT6MgcLKXjwe2sMA20r1unoJmpKawHghqpYuH4=
+Address = 10.66.66.2/24, fd42:42:42::2/64
+ListenPort = 51820
+DNS = 1.1.1.1, 2606:4700:4700::1111
+
+
+[Peer]
+PublicKey = LEghQk+wWXyacE2UMkzhCYTvkLZcHcCfSu05q8RRygk=
+PresharedKey = kjHxP72CwfcJHEXGoBvFeozWWcbEs/96LmKp962xCB0=
+Endpoint = 192.168.1.106:55848
+## allow 要有对端虚拟地址
+AllowedIPs = 10.66.66.1/32,192.168.1.103/32
+PersistentKeepalive = 25
+
 * command
 /etc/wireguard/wg0.conf
 sudo ip link show wg0
@@ -76,7 +120,10 @@ sudo ip link delete wg0
  dnf install kmod-wireguard wireguard-tools
 
 ** manually
+apt install wireguard openresolv
+
 mkdir -p /etc/wireguard
+*** 以下是创建wg0
 cd /etc/wireguard
 2. 生成密钥
 wg genkey | tee server_private.key | wg pubkey > server_public.key
@@ -158,3 +205,92 @@ Trust Model	Static (Public keys must be pre-shared)
 Protocol Stealth	High (No response to unknown keys)
 Config Delivery	Flexible (HTTPS, QR Codes, MDM, or USB)
 
+
+* wg-easy docker配置查看
+可以先确认 `wg-easy` 是 Docker 容器、Compose 服务，还是 systemd 服务。注意检查输出可能包含 WireGuard 私钥和管理密码，不要直接贴完整内容。
+
+先查 Docker 容器：
+
+```bash
+sudo docker ps -a --filter name=wg-easy
+```
+
+查看端口、环境变量和配置挂载：
+
+```bash
+sudo docker inspect wg-easy
+sudo docker port wg-easy
+sudo docker logs --tail 100 wg-easy
+```
+
+只看最关键的挂载目录：
+
+```bash
+sudo docker inspect wg-easy \
+  --format '{{range .Mounts}}{{println .Source "->" .Destination}}{{end}}'
+```
+
+wg-easy 的 WireGuard 配置通常挂载到容器内的以下目录之一：
+
+```text
+/etc/wireguard
+/app/config
+```
+
+可以进入容器查看：
+
+```bash
+sudo docker exec -it wg-easy sh
+```
+
+容器内执行：
+
+```sh
+ls -la /etc/wireguard
+cat /etc/wireguard/wg0.conf
+wg show
+```
+
+也可以不进入容器直接查看：
+
+```bash
+sudo docker exec wg-easy wg show
+sudo docker exec wg-easy ls -la /etc/wireguard
+```
+
+查找对应的 Compose 文件：
+
+```bash
+sudo docker inspect wg-easy \
+  --format '工作目录={{index .Config.Labels "com.docker.compose.project.working_dir"}} 配置文件={{index .Config.Labels "com.docker.compose.project.config_files"}}'
+```
+
+然后查看返回位置中的 `compose.yml` 或 `docker-compose.yml`。重点确认这些内容：
+
+```yaml
+ports:
+  - "51820:51820/udp"
+volumes:
+  - /某个宿主机目录:/etc/wireguard
+environment:
+  - WG_HOST=192.168.1.106
+```
+
+如果 `/etc/docker/containers/wg-easy` 真的是一个宿主机目录，可以检查：
+
+```bash
+sudo ls -la /etc/docker/containers/wg-easy
+sudo find /etc/docker/containers/wg-easy -maxdepth 2 -type f -printf '%p\n'
+```
+
+不要手动修改 Docker 内部的 `config.v2.json`、`hostconfig.json` 等文件。应修改 Compose 文件、wg-easy 网页配置，或它挂载到宿主机的 WireGuard 配置目录。
+
+此外，你前面看到的宿主机 `/etc/wireguard/wg0.conf` 和 wg-easy 容器可能是两套独立服务。可用以下命令判断谁占用了 UDP 端口：
+
+```bash
+sudo ss -lunp | grep -E '51820|55848'
+sudo docker port wg-easy
+sudo wg show
+```
+
+如果 wg-easy 映射的是 `51820/udp`，那么你最开始那份客户端配置很可能属于 wg-easy，而 `55848` 的配置属于宿主机上的另一套 `wg0`。

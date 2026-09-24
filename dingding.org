@@ -1,0 +1,389 @@
+## 好好总结一下二维码区域窗口和主界面的关系，包括不限于创建/销毁/隐藏过程
+
+二维码区域并不是 QML 主界面中的真正控件，而是一个独立的 Windows 原生窗口，内部承载 WebView2。它通过位置同步覆盖在 QML 的 `qrSurface` 占位区域上。
+
+整体关系可以理解为：
+
+```text
+Qt 主窗口
+└─ PageAuthentication.qml
+   └─ qrSurface（仅提供位置和尺寸）
+      └─ Windows 原生 Popup 窗口
+         └─ WebView2 Controller
+            └─ 钉钉二维码 HTML/SDK
+```
+
+### 1. 三层职责
+
+QML 认证页负责：
+
+- 判断当前是否处于“扫码登录”。
+- 提供二维码显示区域的位置和尺寸。
+- 决定什么时候启动、停止二维码。
+- 主窗口移动或缩放时，持续同步二维码窗口位置。
+
+核心位置在 [PageAuthentication.qml:160](C:/Users/2004l/source/repos/caelispect/client/ui/qml/Pages2/PageAuthentication.qml:160)。
+
+C++ `AuthenticationController` 负责：
+
+- 请求二维码初始化参数。
+- 保存二维码状态、providerId、deviceId、state 和有效期。
+- 管理二维码原生窗口生命周期。
+- 接收扫码结果并调用会话交换接口。
+- 根据 Qt 主窗口状态控制原生窗口显示和隐藏。
+
+入口在 [authenticationController.cpp:862](C:/Users/2004l/source/repos/caelispect/client/authentication/src/authenticationController.cpp:862)。
+
+Windows WebView2 Host 负责：
+
+- 创建 Win32 原生窗口。
+- 创建和配置 WebView2。
+- 加载钉钉 SDK 页面。
+- 把扫码成功结果回传给 Controller。
+- 实际执行窗口显示、隐藏、清空和销毁。
+
+实现位于 [dingTalkWebHost_windows.cpp:70](C:/Users/2004l/source/repos/caelispect/client/authentication/src/dingTalkWebHost_windows.cpp:70)。
+
+### 2. 为什么使用独立窗口
+
+Windows 端创建的是：
+
+```cpp
+WS_POPUP | WS_CLIPCHILDREN
+WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE
+```
+
+见 [dingTalkWebHost_windows.cpp:482](C:/Users/2004l/source/repos/caelispect/client/authentication/src/dingTalkWebHost_windows.cpp:482)。
+
+它是由 Qt 主窗口拥有的无激活 Popup，不是 Qt Quick 场景中的子控件。这样做是为了避免 WebView2 子 HWND 嵌入 Qt Quick 时产生透明矩形、遮挡或渲染异常。
+
+这也意味着它不会自动遵守 QML 的：
+
+- `visible`
+- `opacity`
+- `clip`
+- `z`
+- 页面栈切换
+
+所以这些行为必须由代码显式同步。
+
+### 3. 创建过程
+
+进入扫码登录页时会触发：
+
+- `selectedMode` 变为 `"qr"`；
+- `panel` 处于 `"login"`；
+- 认证页第一次创建；
+- provider 列表更新后选择了扫码登录；
+- 主窗口从托盘恢复。
+
+这些入口都会启动 `dingTalkStartTimer`，例如：
+
+[PageAuthentication.qml:180](C:/Users/2004l/source/repos/caelispect/client/ui/qml/Pages2/PageAuthentication.qml:180)
+
+[PageAuthentication.qml:192](C:/Users/2004l/source/repos/caelispect/client/ui/qml/Pages2/PageAuthentication.qml:192)
+
+[PageAuthentication.qml:200](C:/Users/2004l/source/repos/caelispect/client/ui/qml/Pages2/PageAuthentication.qml:200)
+
+50 毫秒后调用：
+
+```qml
+root.syncDingTalkQrViewport(true)
+```
+
+见 [PageAuthentication.qml:383](C:/Users/2004l/source/repos/caelispect/client/ui/qml/Pages2/PageAuthentication.qml:383)。
+
+这个延迟是为了等待 QML 完成布局，确保 `qrSurface` 已经有正确的位置和尺寸。
+
+随后调用：
+
+```qml
+AuthController.startDingTalkQr(
+    providerId,
+    root.Window.window,
+    x, y, width, height
+)
+```
+
+Controller 会：
+
+1. 校验当前 provider 是 `DINGTALK`。
+2. 保存 Qt 主窗口对象。
+3. 取得 Qt 主窗口原生句柄 `winId()`。
+4. 按高 DPI 比例换算坐标。
+5. 请求 `/auth/external/{id}/client/qrcode`。
+6. 收到参数后调用 WebView Host 的 `show()`。
+
+二维码请求位于 [authenticationController.cpp:983](C:/Users/2004l/source/repos/caelispect/client/authentication/src/authenticationController.cpp:983)，创建和显示原生窗口发生在 [authenticationController.cpp:1058](C:/Users/2004l/source/repos/caelispect/client/authentication/src/authenticationController.cpp:1058)。
+
+### 4. 原生窗口如何覆盖到 QML 区域
+
+QML 使用：
+
+```qml
+qrSurface.mapToItem(null, 0, 0)
+```
+
+取得二维码占位区域相对主窗口的位置。
+
+Controller 根据主窗口 `devicePixelRatio()` 转换成原生像素坐标，见 [authenticationController.cpp:945](C:/Users/2004l/source/repos/caelispect/client/authentication/src/authenticationController.cpp:945)。
+
+Windows Host 再把客户区坐标转换为屏幕坐标：
+
+```cpp
+ClientToScreen(parentWindow, &screenPosition);
+SetWindowPos(...);
+```
+
+见 [dingTalkWebHost_windows.cpp:498](C:/Users/2004l/source/repos/caelispect/client/authentication/src/dingTalkWebHost_windows.cpp:498)。
+
+因此视觉上它像嵌在 QML 中，实际上是浮在主窗口上方。
+
+### 5. 主窗口移动和缩放
+
+扫码页激活期间，有一个每 250 毫秒运行一次的 Timer：
+
+[PageAuthentication.qml:390](C:/Users/2004l/source/repos/caelispect/client/ui/qml/Pages2/PageAuthentication.qml:390)
+
+它调用：
+
+```qml
+syncDingTalkQrViewport(false)
+```
+
+这次不会重新请求二维码，只会调用：
+
+```qml
+AuthController.updateDingTalkQrViewport(...)
+```
+
+然后更新原生窗口的位置和尺寸。因此：
+
+- 拖动主窗口；
+- 最大化或还原；
+- DPI 或布局变化；
+- 二维码区域尺寸变化；
+
+原生窗口都能跟随。
+
+### 6. 隐藏到托盘
+
+关闭按钮触发托盘隐藏时，主界面先执行：
+
+```qml
+AuthController.stopDingTalkQr()
+root.hide()
+```
+
+见 [main.qml:126](C:/Users/2004l/source/repos/caelispect/client/ui/qml/main.qml:126)。
+
+顺序很重要：先停止二维码，再隐藏主窗口，避免独立的 Popup 窗口继续留在桌面。
+
+`stopDingTalkQr()` 会调用：
+
+```cpp
+clearDingTalkQrState();
+```
+
+见 [authenticationController.cpp:978](C:/Users/2004l/source/repos/caelispect/client/authentication/src/authenticationController.cpp:978)。
+
+它会：
+
+- 停止二维码过期计时器；
+- 调用 WebView Host 的 `close()`；
+- 清除二维码参数；
+- 清除 state、deviceId、redirectUri；
+- 清除 providerId；
+- 把 `active/loading/ready` 全部设为 `false`。
+
+### 7. `close()` 不等于销毁原生窗口
+
+当前 Windows 实现中的 `close()` 实际调用 `closePage()`：
+
+[dingTalkWebHost_windows.cpp:565](C:/Users/2004l/source/repos/caelispect/client/authentication/src/dingTalkWebHost_windows.cpp:565)
+
+它执行：
+
+- 隐藏 WebView2；
+- 隐藏承载窗口；
+- 导航到 `about:blank`；
+- 清除 HTML 和二维码参数；
+- 保留 WebView2 Environment；
+- 保留 WebView2 Controller；
+- 保留 Win32 `hostWindow`。
+
+所以它是“关闭当前二维码页面并隐藏窗口”，不是彻底释放 WebView2 运行环境。
+
+这样托盘恢复时可以复用已有 WebView2 环境，减少初始化开销，但二维码必须重新请求，因为旧页面、旧 `state` 和旧二维码参数已经清空。
+
+### 8. 从托盘恢复
+
+托盘激活调用：
+
+```qml
+root.show()
+root.raise()
+root.requestActivate()
+```
+
+见 [main.qml:120](C:/Users/2004l/source/repos/caelispect/client/ui/qml/main.qml:120)。
+
+真正判断是否重建二维码的是认证页监听的主窗口 `visibilityChanged`：
+
+[PageAuthentication.qml:318](C:/Users/2004l/source/repos/caelispect/client/ui/qml/Pages2/PageAuthentication.qml:318)。
+
+只有同时满足：
+
+```text
+主窗口已显示
+当前 panel == login
+当前 selectedMode == qr
+尚未认证成功
+```
+
+才会重新启动 `dingTalkStartTimer`。
+
+之后重新走完整过程：
+
+```text
+重新读取 qrSurface 坐标
+→ startDingTalkQr()
+→ 重新请求二维码参数
+→ WebView Host show()
+→ 复用或重建原生承载窗口
+→ 加载新二维码
+```
+
+因此恢复后不是简单地显示旧窗口，而是创建一个新的扫码事务，避免恢复出空白页或已经过期的二维码。
+
+### 9. 最小化与托盘隐藏的区别
+
+主窗口最小化时：
+
+- QML 的 `onVisibilityChanged` 调用 `stopDingTalkQr()`；
+- Controller 也监听主窗口 `visibilityChanged`；
+- WebView Host 被隐藏。
+
+见 [authenticationController.cpp:935](C:/Users/2004l/source/repos/caelispect/client/authentication/src/authenticationController.cpp:935)。
+
+当前实现里，“最小化”和“隐藏到托盘”都会结束当前二维码事务。恢复后都会重新请求二维码。
+
+### 10. 离开扫码页
+
+以下情况会主动停止二维码：
+
+- 从“扫码登录”切换到“账号登录”或其他方式；
+- 从登录面板进入 MFA；
+- 进入终端激活；
+- 进入修改密码；
+- 认证页面被隐藏；
+- 认证页面被销毁；
+- 登录成功进入主界面。
+
+对应入口包括：
+
+[PageAuthentication.qml:180](C:/Users/2004l/source/repos/caelispect/client/ui/qml/Pages2/PageAuthentication.qml:180)
+
+[PageAuthentication.qml:192](C:/Users/2004l/source/repos/caelispect/client/ui/qml/Pages2/PageAuthentication.qml:192)
+
+[PageAuthentication.qml:215](C:/Users/2004l/source/repos/caelispect/client/ui/qml/Pages2/PageAuthentication.qml:215)
+
+[PageAuthentication.qml:365](C:/Users/2004l/source/repos/caelispect/client/ui/qml/Pages2/PageAuthentication.qml:365)
+
+这样可以保证原生二维码窗口不会漂浮在 MFA、主界面或其他页面上。
+
+### 11. 扫码成功后的过程
+
+WebView2 页面收到钉钉 SDK 的完成消息后，先立即隐藏原生窗口：
+
+[dingTalkWebHost_windows.cpp:318](C:/Users/2004l/source/repos/caelispect/client/authentication/src/dingTalkWebHost_windows.cpp:318)
+
+然后将：
+
+- `redirectUrl`
+- `authCode`
+- `state`
+
+回传给 `AuthenticationController`。
+
+Controller 调用：
+
+```text
+POST /auth/external/{id}/client/exchange
+```
+
+交换成功后执行：
+
+```cpp
+clearDingTalkQrState(false);
+processLoginSuccess(response);
+```
+
+见 [authenticationController.cpp:1166](C:/Users/2004l/source/repos/caelispect/client/authentication/src/authenticationController.cpp:1166)。
+
+这里传 `false` 表示清理二维码页面和扫码状态，但暂时保留 provider，便于后续流程需要时识别登录来源。
+
+### 12. 真正销毁发生在哪里
+
+只有 `WebView2Host` 本身析构时才执行 `shutdown()`：
+
+[dingTalkWebHost_windows.cpp:543](C:/Users/2004l/source/repos/caelispect/client/authentication/src/dingTalkWebHost_windows.cpp:543)。
+
+此时才会：
+
+- 关闭 WebView2 Controller；
+- 释放 WebView；
+- 释放 WebView2 Environment；
+- `DestroyWindow(hostWindow)`；
+- 清理父窗口引用；
+- 释放 COM。
+
+通常发生在 `AuthenticationController` 或整个应用销毁时。
+
+简而言之，当前生命周期是：
+
+```text
+进入扫码页
+→ 请求二维码
+→ 创建/复用原生窗口和 WebView2
+→ 显示并覆盖 qrSurface
+→ 持续跟随主窗口位置
+
+切页/最小化/隐藏到托盘
+→ 清除扫码事务
+→ 隐藏原生窗口
+→ WebView 导航到空白页
+→ 保留 WebView2 基础设施
+
+恢复且仍在扫码页
+→ 重新请求二维码
+→ 复用原生窗口
+→ 加载新页面并显示
+
+应用退出
+→ 关闭 WebView2
+→ DestroyWindow
+→ 完全释放
+```
+
+## 问题：
+### 客户端登录界面都关闭了，二维码界面还逗留在桌面上
+登录页面隐藏时立即关闭二维码窗口。
+主窗口隐藏、最小化或销毁时隐藏二维码窗口。
+客户端恢复显示时，仅在仍处于扫码登录页面时恢复二维码。
+清理二维码状态时同步断开窗口监听并清除窗口句柄。
+Linux GTK 和 Windows WebView2 都受这层生命周期控制。
+
+### 最小化可以隐藏二维码，但是点击关闭按钮，二维码界面还是在
+因是关闭按钮执行的是“隐藏到托盘”，不是销毁主窗口；二维码是独立原生窗口，因此没有同步关闭。
+现在处理为：
+- 收到 hideMainWindow 时，先调用 AuthController.stopDingTalkQr() 销毁二维码窗口。
+- 然后再隐藏客户端主窗口。
+- 同时保留窗口隐藏、最小化、销毁的 C++ 生命周期保护。
+
+### 再从托盘激活打开界面，二维码区域空白了
+已修复托盘恢复后的二维码空白问题。
+现在流程是：
+- 关闭到托盘：销毁二维码窗口。
+- 从托盘恢复：如果仍停留在“扫码登录”页，则重新请求二维码并创建原生窗口。
+- 最小化时隐藏，恢复时同样重新显示或加载。

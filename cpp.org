@@ -1598,3 +1598,11 @@ Obj obj2{};  // C++11 起，值初始化
 QNetworkRequest request(QUrl(url));  // 编译错误
 QUrl qurl(url);
 QNetworkRequest request; // 显式默认构造 // OK
+
+* thread_local
+MSVC 下`thread_local` 编译出来的机器码， 底层就是调这几个 TLS API ，是同一套机制的语法糖封装。
+C++11 引入的存储期修饰符，意思是**"这个变量每个线程各有一份独立的副本"**，不是整个进程共享一个。
+class A{
+inline static thread_local ThreadHooks* active_ = nullptr;
+}
+在static 函数里引用 active_来指向当前线程的对象
