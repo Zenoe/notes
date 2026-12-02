@@ -1,4 +1,4 @@
-* test
+* redact setting
 redactVpnConfigLogs = true;
 redactAuthenticationLogs = true;
 kUseLocalVpnConfiguration = false;
@@ -38,7 +38,7 @@ tunnel.dll need to be loaded in a service
 平台结构是：
 
 | 平台 | WireGuard 承载方式 | 是否有独立隧道服务 |
-|---|---|---|
+
 | Windows | 临时 Windows Service：`CaelispectWGTunnel$Caelispect` | 有 |
 | macOS | 主服务进程内的 `MacOSDaemon` / `wireguard-go` | 没有 |
 | Linux | 主服务进程内的 `LinuxDaemon` / Netlink | 没有 |
@@ -46,26 +46,20 @@ tunnel.dll need to be loaded in a service
 | iOS | Network Extension | 有系统级 VPN Extension |
 
 Windows 的特殊流程是：
-
-```text
 Caelispect-service.exe
     └── 创建 CaelispectWGTunnel$Caelispect
             └── Caelispect-service.exe /service config
                     └── tunnel.dll
-```
 
 macOS 和 Linux 的流程更直接：
 
-```text
 Caelispect-service
     ├── LocalServer
     ├── IPC 服务
     └── MacOSDaemon / LinuxDaemon
             └── 直接创建和维护 WireGuard 隧道
-```
 
 原因是 Windows 的 WireGuard 实现依赖 `tunnel.dll` 提供的 Windows Tunnel Service 模式。为了创建虚拟网卡、处理系统权限和服务生命周期，WireGuard 官方 Windows 集成通常会把隧道放到独立 Windows Service 中。
-
 Linux 使用 Netlink，macOS 使用 `wireguard-go` 的 UAPI socket，因此可以由主服务内部的 daemon 直接管理，不需要额外创建一个类似 Windows Service 的进程。
 
 所以当前的故障恢复逻辑应该区分：
@@ -106,7 +100,6 @@ ctest --test-dir out/build/unit-tests -C Debug `
   -R "^unit\.core\.protocol_metadata$" `
   --output-on-failure
 
-
 * code reading
 client/main.cpp
   → amneziaApplication.cpp
@@ -123,7 +116,6 @@ client/main.cpp
 ** 当前有两套页面跳转机制：
 1. 普通设置/主页等业务页面
 由 `PageController` 控制，QML 调用：
-
 PageController.goToPage(PageEnum.PageSettings)
 
 页面枚举定义在 `client/ui/controllers/qml/pageController.h`，实际页面栈和导航逻辑在 `PageController` / `main2.qml` 中。
@@ -154,10 +146,8 @@ AuthController.authenticated = true
 
 * todo
 清理服务，配置，虚拟网卡工具
-重连太多次后放弃重试了，要自动退出到登录界面吧
 
 * xxxUiController
-xxxUiController 可以简单理解为：
 给 QML 界面使用的控制器，负责把用户操作转交给真正的业务 Controller，并把业务状态转换成界面能显示的状态。
 
 QML 页面
@@ -167,7 +157,7 @@ xxxUiController
 xxxController
    ↓
 Repository / VpnConnection / Service
-例如连接功能：
+如连接功能：
 QML 点击连接按钮
    ↓
 ConnectionUiController::toggleConnection()
@@ -202,155 +192,6 @@ ConnectionController::createConnectionConfiguration()
 ConnectionController::openConnection()
     ↓
 VpnConnection::connectToVpn()
-
-* import conf process
-.conf 文件
-   ↓ 导入时解析
-QJsonObject 统一配置
-   ↓ addServer()
-SecureServersRepository 内存缓存
-   ↓ syncToStorage()
-SecureQSettings 持久化
-   ↓ 下次启动 loadFromStorage()
-m_serversRepository 读取
-1. 导入时：先解析 .conf
-入口通常是：
-ImportUiController::extractConfigFromFile()
-    ↓
-ImportController::extractConfigFromData()
-见：
-[importUiController.cpp (line 34)]
-[importController.cpp (line 71)]
-extractConfigFromData() 会先判断配置类型：
-configType = checkConfigFormat(config);
-如果是 WireGuard 或 AmneziaWG：
-result.config = extractWireGuardConfig(...);
-如果是 Amnezia 自有 JSON 配置：
-result.config =
-    QJsonDocument::fromJson(config.toUtf8()).object();
-也就是说，.conf 文件本身可能是：
-WireGuard native config；
-AmneziaWG native config；
-Amnezia JSON 配置；
-Base64 / 压缩后的配置。
-导入代码会先把它们解析成统一的 QJsonObject。
-2. 导入完成后：写入 Repository
-真正保存的位置：
-[importController.cpp (line 281)](C:/Users/2004l/source/repos/amnezia-client/client/core/controllers/selfhosted/importController.cpp:281)
-m_serversRepository->addServer(
-    QString(),
-    config,
-    serverConfigUtils::configTypeFromJson(config)
-);
-此时传入的已经不是原始 .conf 文本，而是解析后的 JSON 配置。
-例如 WireGuard 配置会被包装成类似：
-{
-    "hostName": "...",
-    "containers": [
-        {
-            "container": "wireguard",
-            "wireguard": {
-                "lastConfig": "...",
-                "clientConfig": {
-                    "config": "[Interface]\nPrivateKey=..."
-                }
-            }
-        }
-    ]
-}
-具体字段取决于 extractWireGuardConfig() 和配置模型。
-3. Repository 保存到哪里
-[secureServersRepository.cpp (line 218)](C:/Users/2004l/source/repos/amnezia-client/client/core/repositories/secureServersRepository.cpp:218)
-m_serverJsonById.insert(
-    id,
-    embedStorageServerId(id, strippedJson)
-);
-
-m_orderedServerIds.append(id);
-syncToStorage();
-syncToStorage() 将服务器 JSON 数组写入：
-setValue(
-    "Servers/serversList",
-    QJsonDocument(serversArray).toJson()
-);
-也就是说，服务器配置最终保存到：
-SecureQSettings
-    key: Servers/serversList
-不是继续依赖原始 .conf 文件。
-4. CoreController 启动时重新加载
-CoreController 初始化：
-m_serversRepository =
-    new SecureServersRepository(m_settings, this);
-见 [coreController.cpp (line 114)](C:/Users/2004l/source/repos/amnezia-client/client/core/controllers/coreController.cpp:114)。
-Repository 构造函数中：
-loadFromStorage();
-见 [secureServersRepository.cpp (line 77)](C:/Users/2004l/source/repos/amnezia-client/client/core/repositories/secureServersRepository.cpp:77)。
-loadFromStorage() 从：
-Servers/serversList
-读取 JSON，然后放进：
-QHash<QString, QJsonObject> m_serverJsonById;
-所以后续 ConnectionController 调用：
-m_serversRepository->nativeConfig(serverId);
-m_serversRepository->selfHostedAdminConfig(serverId);
-m_serversRepository->apiV2Config(serverId);
-实际读取的是：
-SecureQSettings 中保存的 JSON
-    ↓
-m_serverJsonById
-    ↓
-对应 Config 类的 fromJson()
-例如：
-[secureServersRepository.cpp (line 338)](C:/Users/2004l/source/repos/amnezia-client/client/core/repositories/secureServersRepository.cpp:338)
-return NativeServerConfig::fromJson(strippedJson);
-5. ConnectionController 读取的不是原始文件
-例如：
-const auto cfg =
-    m_serversRepository->nativeConfig(serverId);
-它的内部逻辑是：
-根据 serverId 找 JSON
-    ↓
-判断 ConfigType 是否是 Native
-    ↓
-NativeServerConfig::fromJson(json)
-    ↓
-返回结构化配置对象
-因此 ConnectionController 看到的是：
-NativeServerConfig
-SelfHostedAdminServerConfig
-SelfHostedUserServerConfig
-ApiV2ServerConfig
-而不是文件路径，也不是原始文本。
-6. 原始 .conf 内容还在不在？
-通常还在，但已经嵌入到结构化 JSON 的字段中。
-例如 WireGuard native 配置一般会作为字符串保存：
-ProtocolConfig::nativeConfig()
-对应：
-ProtocolConfig
-    └── nativeConfig
-          └── 原始 WireGuard 配置文本
-之后 ConnectionController::createConnectionConfiguration() 会取出这些结构化配置，再经过：
-ConfiguratorBase::processConfigWithLocalSettings()
-重新处理 DNS、分流等本地设置，生成最终给 VPN 服务使用的 JSON。
-最终结论
-你的理解基本正确，但准确说法是：
-导入 .conf 时，程序先解析文件内容并转换成统一的 JSON 配置模型；然后由 SecureServersRepository 保存到 SecureQSettings。以后 ConnectionController 获取服务器配置时，读取的是 Repository 中持久化的 JSON，并通过 xxxConfig::fromJson() 转成结构化配置对象，而不是重新打开原始 .conf 文件。
-
-简化成：
-.conf
-  ↓
-ImportController 解析
-  ↓
-QJsonObject
-  ↓
-SecureServersRepository::addServer()
-  ↓
-SecureQSettings
-  ↓
-ConnectionController
-  ↓
-NativeServerConfig / SelfHosted...Config
-  ↓
-生成最终 VPN 配置
 
 * mozilla
 是项目复用/改造的一套 Mozilla VPN/WireGuard 后端抽象。它的作用是把“VPN 控制逻辑”和具体操作系统实现隔离开。
@@ -469,7 +310,9 @@ QML
  → WireGuard interface
 
 * build
-deploy\build.bat --installer wix
+** ERROR: Set CAELISPECT_GM_TUNNEL_HELPER to a native Release caelispect-gm-tunnel.exe
+CAELISPECT_GM_TUNNEL_HELPER
+use .\deploy\prepare.ps1 instead of deploy\build.bat --installer wix
 ** garbled char: chcp.com 65001 in cmd to change encoding to be utf8
 ** build err:
 C:\Users\2004l\.conan2\p\b\openvfecda7e6e0317\b\src\openvpnmsica\openvpnmsica.c(1,1): warning C4819: 该文件包含不能在当前代码页(936)中表示的字符。请将该文件保存为 Unicode 格式以防止数据丢失 [C:\Users\2004l\.conan2\p\b\openvfecda7e6e0317\b\build\src\openvpnmsica\openvpnmsica.vcxproj]
@@ -522,15 +365,17 @@ sc.exe create AmneziaVPN-service `
   --compiler-runtime `
   $exe
 * deploy
-deploy\build.bat --installer wix --msi-only
+.\deploy\prepare.ps1 -Upload
+打包成功后，脚本会把本次生成的 EXE 匿名上传到 192.168.1.208 的 /pub/产品发布/天鉴零信任安全访问控制系统/客户端安装包/windows/，保留原文件名。省略 -Upload 时只打包。也可以单独调用上传脚本。
+.\deploy\Upload-Installer.ps1 -Path 'C:\path\installer.exe'
 
-CPACK_WIX_UI_DIALOG（欢迎页/完成页左侧背景）要求 493 × 312 的 BMP；CPACK_WIX_UI_BANNER（其他步骤顶部横幅）要求 493 × 58 的 BMP。
+deploy\build.bat --installer wix --msi-only
 
 正常安装发布的版本不会自动弹出 Console 窗口。
 当前 Windows 构建已明确使用：
 /SUBSYSTEM:WINDOWS /ENTRY:mainCRTStartup
-见 [client/CMakeLists.txt (line 151)](C:/Users/2004l/source/repos/caelispect/client/CMakeLists.txt:151)。因此双击安装后的客户端只显示 GUI。
-但如果从 cmd、PowerShell 或 IDE 启动，程序仍可能继承该终端的标准输出，日志就会显示在那个终端里；此时 UTF-8 设置仍能避免乱码。没有控制台时，SetConsoleOutputCP(CP_UTF8) 不会创建新的窗口，保留它是安全的。o
+见 [client/CMakeLists.txt (line 151)]。因此双击安装后的客户端只显示 GUI。
+但如果从 cmd、PowerShell 或 IDE 启动，程序仍可能继承该终端的标准输出，日志就会显示在那个终端里；此时 UTF-8 设置仍能避免乱码。没有控制台时，SetConsoleOutputCP(CP_UTF8) 不会创建新的窗口，保留它是安全的。
 
 ** quick build reuse msi
 cmake -D "CPACK_CONFIG=$((Resolve-Path deploy/build/CPackConfig.cmake).Path)" `
@@ -564,15 +409,88 @@ check:
     dotnet tool uninstall wix
 
 * spa
+[gm]spa返回的值：debug会打印:[SPA][PACKET][RX] responsePayload=
+{
+    "expiresAt": 1795506571799,
+    "firewallExpiresAt": 1795506691799,
+    "gmHost": "192.168.1.144",
+    "gmPort": 14433,
+    "issuedAt": 1795506391799,
+    "loginHost": "192.168.1.144",
+    "loginPort": 8443,
+    "loginScheme": "https",
+    "requestId": "6NMGxskoPzq1iCe_4TwZSru4sDeZPPvxbxHNnszDoqw",
+    "sourceIp": "192.168.1.20",
+    "spaTicket": "<redacted>",
+    "status": "OK",
+    "tunnelMode": "gm"
+}
+
 m_socket.connectToHost(m_config.gatewayHost, m_config.gatewayPort);
-Qt 的 QUdpSocket 会通过系统 DNS 自动解析域名。
+QUdpSocket 会通过系统 DNS 自动解析域名。
 当前限制：
 SPA UDP 端口固定为 16888
 域名必须有有效的 A 或 AAAA 记录
 服务端必须开放 UDP 16888
 
-SPA 是“隐藏入口/临时放行”机制，不是完整零信任体系。
+SPA 是“隐藏入口/临时放行”机制
 零信任的主体是：身份认证、设备身份、资源级策略、短会话凭证、持续授权与审计。
+** 首包
+偏移    长度     字段                     类型      密钥/说明
+───────────────────────────────────────────────────────────────────────────
+  0      4       magic = "ASPA"            明文      固定魔数
+  4      1       protocolVersion = 1        明文
+  5      1       messageType = 0x01         明文      0x01=REQUEST, 0x02=RESPONSE
+  6      2       encryptionKeyId            明文      大端序, 配置里 keyId=1
+  8     32       requestId                  明文      32字节随机数 (createRequestId生成)
+ 40     65       clientEphemeralPublicKey   明文      临时 SM2 公钥, uncompressed (04||X||Y)
+105     12       gcmNonce                   明文      加密本次载荷用的 GCM nonce, 12字节随机
+117      2       ciphertextLength           明文      大端序, = 明文JSON长度 + 16(tag)
+─────────────────────── 以下为密文部分 ──────────────────────────────────────
+119     N+16     gcmCiphertextWithTag       密文      SM4-GCM 加密结果
+                ├─ N 字节: SM4-GCM-CTR 加密后的载荷
+                └─ 16 字节: GCM 认证标签
+───────────────────────────────────────────────────────────────────────────
+
+总长度 = 119 + N + 16 = 135 + N 字节
+上限   = 65507 字节 (kMaximumDatagramSize, UDP payload 上限)
+## 密文部分用什么密钥
+SM4 key 是这样派生出来的 （ gmSpaCodec.cpp L629-L634 ）：
+
+
+① 客户端生成临时 SM2 密钥对: clientPriv, clientPub(=clientEphemeralPublicKey)
+② SM2-ECDH: sharedPoint = clientPriv × serverEncryptionPublicKey
+   sharedSecret(64字节) = point2oct(sharedPoint).leftX||rightY
+③ SM3 派生 SM4 key:
+   requestKey  = SM3("ASPA-REQUEST-KEY-v1"  || sharedSecret || requestId).left(16)
+   responseKey = SM3("ASPA-RESPONSE-KEY-v1" || sharedSecret || requestId).left(16)
+   ↑ 这里同时派生了两个 key，但首次请求只用 requestKey
+④ sharedSecret 立即 fill('\0') 清零`
+
+加密调用（ L683 ）：
+
+`SM4-GCM(key = requestKey, nonce = gcmNonce(12B),
+        aad = 报文头全部明文(119B),
+        plaintext = 载荷JSON)`
+
+AAD 就是前面那段 119 字节明文 ，保证报文头不会被篡改（改了 tag 就对不上）。
+
+## 载荷 JSON 明文内容（加密进去的）
+从 L648-L661 ：
+
+`{
+  "requestId":       base64Url(requestId 32字节),
+  "clientTime":      1730000000000,
+  "nonce":           base64Url(32字节随机),
+  "requestedService": "login",
+  "installationId":  "SM3派生的installationId",
+  "platform":        "windows" / "macos" / "linux",
+  "appVersion":      "客户端版本号",
+  "authMode":        "DISCOVERY_ONLY",
+  "deviceId":        "SM3派生的deviceId",
+  "tunnelMode":      "gm"          // 仅当 QML 选了国密隧道时才带上
+}`
+
 ** 过程
 1. 输入校验失败
    - `请输入零信任地址`
@@ -630,7 +548,7 @@ SPA 是“隐藏入口/临时放行”机制，不是完整零信任体系。
 | 终端激活 | `当前终端需要激活，请输入授权码`、`正在激活终端…`、`登录响应缺少终端激活令牌，请重新登录`、`终端激活响应缺少访问令牌，请重新登录` |
 | MFA 二次认证 | 服务端 `mfa_message`；未提供时为 `账号密码验证成功，请完成二次认证`，之后有 `正在获取二次认证信息…`、`请输入二次认证验证码`、`正在完成二次认证…`、`二次认证失败，请重新登录：{原因}` |
 
-实现位置主要在 [authenticationController.cpp](C:/Users/2004l/source/repos/caelispect/client/authentication/src/authenticationController.cpp:737)，登录页展示规则在 [PageAuthentication.qml](C:/Users/2004l/source/repos/caelispect/client/ui/qml/Pages2/PageAuthentication.qml:574)。
+实现位置主要在 [authenticationController.cpp]，登录页展示规则在 [PageAuthentication.qml]。
 
 * tunnel
 连接隧道阶段，界面会按如下顺序显示提示：
@@ -657,7 +575,7 @@ SPA 是“隐藏入口/临时放行”机制，不是完整零信任体系。
 | 隧道运行中报错 | 同上 | `安全隧道连接失败，请检查配置和本地隧道服务` |
 | 非主动断开 | `安全隧道连接已断开` | 无额外错误原因 |
 
-连接页会持续展示状态文字；处于连接中时显示动态等待动画，失败时显示红色错误和“重试”按钮。实现集中在 [portalController.cpp](C:/Users/2004l/source/repos/caelispect/client/portal/portalController.cpp:617) 和 [PagePortalConnecting.qml](C:/Users/2004l/source/repos/caelispect/client/ui/qml/Pages2/PagePortalConnecting.qml:29)。
+连接页会持续展示状态文字；处于连接中时显示动态等待动画，失败时显示红色错误和“重试”按钮。实现集中在 [portalController.cpp] 和 [PagePortalConnecting.qml]
 * cmake --build ... --config RelWithDebInfo
 大概就是把 deploy/build.bat 里所有硬编码的 Release 改成 RelWithDebInfo，尤其是这两类位置：
 cmake ... -DCMAKE_BUILD_TYPE=Release ...
@@ -665,11 +583,6 @@ cmake --build ... --config Release
 改为：
 cmake ... -DCMAKE_BUILD_TYPE=RelWithDebInfo ...
 cmake --build ... --config RelWithDebInfo
-如果你是直接命令行构建，也可以不改脚本，手动执行类似：
-cmake --build build --config RelWithDebInfo
-注意：Visual Studio / MSBuild 这种多配置生成器，真正决定输出的是：
---config RelWithDebInfo
-CMAKE_BUILD_TYPE 对 VS 生成器通常不是关键，但一起改掉更稳，避免脚本里其他逻辑继续按 Release 找路径。
 
 * AppSettingsRepository
 SecureServersRepository
@@ -874,25 +787,13 @@ DNS 分流还可能根据域名决定使用哪个 DNS：
     DNS 分流     → DNS 配置 + 路由/平台网络扩展
 分流的核心确实是路由控制；只是应用分流需要先把“应用身份”转换成路由标记或平台规则，不能仅靠一张普通目标地址路由表完成。
 
-* 升级
-入口在“更新通知/新闻详情”是在哪
-入口路径是：
-设置 → News & Notifications（新闻与通知）
-但这个入口只有在存在 Gateway API 服务器时才显示：
-property bool isVisible: ServersUiController.hasServersFromGatewayApi
-进入后：
-列表中找到更新通知。
-点击更新通知进入详情页。
-详情页底部显示“Update”按钮。
-点击后才会调用内置的 UpdateController.runInstaller() 下载并运行安装程序。
-如果没有 Gateway API 服务器，或者没有收到更新通知，就看不到这个入口。因此你当前看到的“关于 → 检查更新”打开网页是正常的，它不是内置升级入口。
-
-* 容器
+* amnezia only
+** 容器
 ConnectionController
  ├── 获取默认服务器
  ├── 判断容器  // 这容器是啥
 这里的 container 指的是“服务器上部署的服务容器/配置实例”，通常是 Docker 容器；它不是 C++ 容器，也不是 QContainer 之类的数据结构。
-定义在 [`containerEnum.h`](C:/Users/2004l/source/repos/amnezia-client/client/core/utils/containerEnum.h)：
+定义在 [`containerEnum.h`]：
 enum DockerContainer {
     None = 0,
 
@@ -1105,47 +1006,7 @@ IsSftpRole
 Container 决定“使用服务器上的哪个服务实例”，
 Protocol 决定“这个服务使用什么网络协议”。
 
-* ciphertext json
-1	magic                    4 bytes   ASCII "ASPA"
-2	version                  1 byte    0x01
-3	messageType              1 byte    0x01 = REQUEST
-4	keyId                    2 bytes   unsigned
-5	requestId               32 bytes
-6	clientEphemeralPublicKey 65 bytes  SM2 密钥对中的公钥
-7	gcmNonce                 12 bytes
-8	ciphertextLength          2 bytes   unsigned
-9	ciphertext                N bytes   ciphertext including 16-byte tag
-#请求密文 JSON
-{
-  "requestId": "base64url-32-bytes",
-  "clientTime": 1784236800000,
-  "nonce": "base64url-32-random-bytes",
-  "requestedService": "login",
-  "installationId": "sha256-or-random-installation-id",
-  "platform": "windows|macos|linux",
-  "appVersion": "4.9.0.3",
-  "authMode": "DISCOVERY_ONLY|DEVICE_CREDENTIAL",
-  "credentialId": "optional-key-id",
-  "authProof": "optional-base64url-proof"，
-“deviceId":  // 这个为设备(PC)唯一标识，是不是可以取硬件特征码
-}
-
-* Amnezia tunnel.dll
-Windows 的 tunnel.dll 源码不直接放在主工程源码树里。
-仓库里对应的是 Conan recipe：
-[recipes/awg-windows/conanfile.py (line 65)](C:/Users/2004l/source/repos/amnezia-client/recipes/awg-windows/conanfile.py:65)
-它会从这里下载源码包：
-https://github.com/amnezia-vpn/amneziawg-windows/archive/refs/tags/v{version}.zip
-然后在 recipe 里用 Go 构建 DLL：
-go build -buildmode c-shared ... -o tunnel.dll
-也就是说：
-client/platforms/windows/daemon/windowsdaemontunnel.cpp 只是加载并调用 tunnel.dll
-真正 tunnel.dll 的源码来自第三方 amneziawg-windows
-当前仓库里只保留了“如何下载/构建/打包它”的 recipe
-你看到的 AmneziaWG 管道命名大概率是在那个外部 amneziawg-windows 源码里编译进去的
-所以如果要彻底改成 CaelispectWG，不是只改本工程 C++ 代码，还要 fork/patch amneziawg-windows，重新构建 tunnel.dll，并让 Conan recipe 使用你的 fork 或本地补丁。当前更稳的做法是：内部管道名继续兼容 AmneziaWG，外部产品名显示 Caelispect。
-
-* gateway
+** gateway
 网关不是 VPN 隧道服务器，也不负责 WireGuard 连接。它是客户端访问“官方在线服务”的中转入口；在当前精简后的代码里，它实际只用于检查客户端更新。
 流程如下：
 用户/程序检查更新
@@ -1176,11 +1037,31 @@ DEV_AGW_ENDPOINT 则是同一机制的开发环境版本：
 目的是测试更新服务与网络回退链路，不是购买、订阅或 VPN 配置。
 当前删除 API 配置、商店、订阅、试用后，网关已不再承担这些业务；它只剩“更新源发现 + 受限网络回退”这一用途。若连在线更新也不需要，才可以连同 GatewayController、开发网关和更新模块一起删除；否则应保留生产网关，仅可删除开发环境开关。
 
-** DEV_AGW_ENDPOINT 仍用于“开发网关环境”：
-开发菜单可切换开发网关；
-更新模块会以它请求网关；
-同时切换开发用 RSA 公钥和开发 S3 地址来获取代理/更新数据。
-调用链是：PageDevMenu → SettingsController → setDevGatewayEndpoint() → DEV_AGW_ENDPOINT → GatewayController。
+* spa ciphertext json
+1	magic                    4 bytes   ASCII "ASPA"
+2	version                  1 byte    0x01
+3	messageType              1 byte    0x01 = REQUEST
+4	keyId                    2 bytes   unsigned
+5	requestId               32 bytes
+6	clientEphemeralPublicKey 65 bytes  SM2 密钥对中的公钥
+7	gcmNonce                 12 bytes
+8	ciphertextLength          2 bytes   unsigned
+9	ciphertext                N bytes   ciphertext including 16-byte tag
+#请求密文 JSON
+{
+  "requestId": "base64url-32-bytes",
+  "clientTime": 1784236800000,
+  "nonce": "base64url-32-random-bytes",
+  "requestedService": "login",
+  "installationId": "sha256-or-random-installation-id",
+  "platform": "windows|macos|linux",
+  "appVersion": "4.9.0.3",
+  "authMode": "DISCOVERY_ONLY|DEVICE_CREDENTIAL",
+  "credentialId": "optional-key-id",
+  "authProof": "optional-base64url-proof"，
+“deviceId":  // 这个为设备(PC)唯一标识，是不是可以取硬件特征码
+}
+
 * wireguard导入配置文件形式，不需要容器
 只支持导入标准 WireGuard .conf，就不需要“容器”概念。现在的实现只是历史兼容层：
 WireGuard .conf
@@ -1337,117 +1218,6 @@ Developer ID Installer: Company Name (TEAMID)
 
 问题点不是“没证书”本身，而是空字符串也被传给了 `pkgbuild`，它会把 `--keychain ""` 当成一个空路径处理，然后崩在 PackageKit。正确行为应该是没配置时完全不要传 `--sign` / `--keychain`。
 
-** build 慢
-有，当前 `./deploy/build.sh -t macos` 慢主要慢在三块：CMake/Conan 配依赖、Qt/C++ 全量编译、最后打包/签名。加速优先级我建议这样排：
-
-1. **不要每次用 `-f`**
-
-`-f` 会删掉整个 build 目录，等于每次全量重来。日常改代码时用：
-
-```bash
-./deploy/build.sh -t macos -b "$PWD/out/build/macos-release"
-```
-
-只有 CMake 缓存乱了、依赖切换了、或者从 `MACOS_NE` 切回普通 macOS 时，才用：
-
-```bash
-./deploy/build.sh -t macos -b "$PWD/out/build/macos-release" -f
-```
-
-2. **用 Ninja 替代默认 Unix Makefiles**
-
-脚本 macOS 默认是 `Unix Makefiles`，可以手动指定 Ninja，通常会快不少：
-
-```bash
-./deploy/build.sh -t macos \
-  -g Ninja \
-  -b "$PWD/out/build/macos-release"
-```
-
-如果你已经用 Makefiles 配过这个 build 目录，换生成器要换一个新目录，或者加一次 `-f`：
-
-```bash
-./deploy/build.sh -t macos \
-  -g Ninja \
-  -b "$PWD/out/build/macos-ninja-release" \
-  -f
-```
-
-3. **开发时别打包**
-
-只编 client/service：
-
-```bash
-./deploy/build.sh -t macos -g Ninja -b "$PWD/out/build/macos-dev"
-```
-
-需要 `.pkg` 时再跑：
-
-```bash
-./deploy/build.sh -t macos -g Ninja -b "$PWD/out/build/macos-dev" --installer productbuild
-```
-
-4. **用 Debug 或 RelWithDebInfo 做日常开发**
-
-Release 优化编译通常更慢。你可以这样：
-
-```bash
-CMAKE_BUILD_TYPE=Debug ./deploy/build.sh -t macos \
-  -g Ninja \
-  -b "$PWD/out/build/macos-debug"
-```
-
-或者：
-
-```bash
-CMAKE_BUILD_TYPE=RelWithDebInfo ./deploy/build.sh -t macos \
-  -g Ninja \
-  -b "$PWD/out/build/macos-relwithdebinfo"
-```
-
-5. **装 `ccache` 或 `sccache`**
-
-macOS 上：
-
-```bash
-brew install ccache
-```
-
-然后配置时加：
-
-```bash
-CMAKE_C_COMPILER_LAUNCHER=ccache \
-CMAKE_CXX_COMPILER_LAUNCHER=ccache \
-./deploy/build.sh -t macos -g Ninja -b "$PWD/out/build/macos-dev"
-```
-
-不过当前 `build.sh` 还没有把这两个变量传进 CMake 参数，所以最干净的方式是直接手动 CMake：
-
-```bash
-cmake -S . -B out/build/macos-dev \
-  -G Ninja \
-  -DCMAKE_BUILD_TYPE=Debug \
-  -DCMAKE_PREFIX_PATH="$QT_ROOT_PATH/macos" \
-  -DCMAKE_C_COMPILER_LAUNCHER=ccache \
-  -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
-
-cmake --build out/build/macos-dev
-```
-
-6. **第一次 Conan 慢是正常的**
-
-第一次会下载/构建 OpenSSL、`wireguard-go` 等依赖。之后只要 Conan cache 和 build 目录不删，就会快很多。不要频繁清 Conan cache，也别频繁删 `out/build/.../conan`。
-
-我建议你的日常命令改成这个：
-
-```bash
-./deploy/build.sh -t macos \
-  -g Ninja \
-  -b "$PWD/out/build/macos-dev"
-```
-
-需要重新干净构建时才加 `-f`。这一个调整通常就能把“每次像重装厨房”变成正常增量编译。
-
 ** CPACK_COMPONENT_CAELISPECT_PLIST
 CPackOptions.cmake
         ↓
@@ -1465,143 +1235,6 @@ Caelispect.app → /Applications/Caelispect.app
 <key>BundleIsRelocatable</key>
 <false/>
 从而避免 App 被安装器重定位到构建目录。
-
-** uninstall
-sudo bash "/Applications/Caelispect.app/Contents/Resources/uninstall.sh"
-这个脚本会删除 SPA 地址、用户配置，以及钥匙串里的用户名密码。新包不再显示不存在的 .pkg 卸载选项。
-* linux
-** debug
-/var/log/Caelispect/Caelispect-service.log
-** deploy
-# webkit2gtk is for dingding qrcode
-sudo apt install libwebkit2gtk-4.0-dev
-
-sudo apt install -y zsh git cmake make gcc g++ ninja-build python3 python3-pip libsecret-1-dev libdbus-1-dev
-
-sudo apt install libopengl-dev libglx-dev libglu1-mesa-dev
-
-pip3 config set global.index-url https://pypi.tuna.tsinghua.edu.cn/simple/
-pip3 install conn
-chsh -s /bin/zsh # 要注销后才生效
-
-sh -c "$(curl -fsSL https://raw.githubusercontent.com/ohmyzsh/ohmyzsh/master/tools/install.sh)"
-
-git clone https://github.com/zsh-users/zsh-syntax-highlighting.git ${ZSH_CUSTOM:-~/.oh-my-zsh/custom}/plugins/zsh-syntax-highlighting
-
-vim ~/.zshrc
-plugins=(git zsh-autosuggestions zsh-syntax-highlighting)
-source ~/.zshrc
-
-sudo apt install -y openssh-server
-# 立即启动
-sudo systemctl start ssh
-# 开机自启
-sudo systemctl enable ssh
-# 查看运行状态（出现 active (running) 正常）
-systemctl status ssh
-
-# cmake (if cmake version is low)
-apt remove -y cmake
-wget https://github.com/Kitware/CMake/releases/download/v3.30.3/cmake-3.30.3-linux-x86_64.tar.gz
-# 解压到 /opt
-sudo tar -zxvf cmake-3.30.3-linux-x86_64.tar.gz -C /opt/
-# 创建软链接覆盖系统命令
-sudo ln -sf /opt/cmake-3.30.3-linux-x86_64/bin/cmake /usr/local/bin/cmake
-sudo ln -sf /opt/cmake-3.30.3-linux-x86_64/bin/ccmake /usr/local/bin/ccmake
-sudo ln -sf /opt/cmake-3.30.3-linux-x86_64/bin/cmake-gui /usr/local/bin/cmake-gui
-sudo ln -sf /opt/cmake-3.30.3-linux-x86_64/bin/cpack /usr/local/bin/cpack
-
-# install conan
-pip3 install conan
-echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.zshrc
-source ~/.zshrc
-
-# Download IFW online/offline installer
-wget https://download.qt.io/official_releases/qt-installer-framework/4.6.1/QtInstallerFramework-linux-x64-4.6.1.run
-
-# Make it executable and run it
-chmod +x QtInstallerFramework-linux-x64-4.6.1.run
-./QtInstallerFramework-linux-x64-4.6.1.run
-
-运行deploy/build.sh之前要
-export QIF_ROOT_PATH=/home/yanfa/Qt/QtIFW-4.6.1
-
-** config
-/home/yanfa/.config/Caelispect.ORG/Caelispect.conf
-*** log
-sudo journalctl -u Caelispect.service -f
-
-find "${XDG_DATA_HOME:-$HOME/.local/share}" -path '*Caelispect*/log/*' -type f
-** rsync sync src to linux
-rsync -avzP --exclude='.git/' --filter=':- .gitignore' /cygdrive/c/Users/2004l/source/repos/amnezia-client/ yanfa@192.168.1.137:/home/yanfa/cael/amnezia-client
-
-scp -r /cygdrive/c/Users/2004l/source/repos/amnezia-client/client/images/ yanfa@192.168.1.137:/home/yanfa/cael/amnezia-client/client/
-
-** TLS initialization failed
-因为缺少libsssl.so.3
-运行
-find /opt/Caelispect/bin -maxdepth 1 \
-  \( -name 'libssl.so*' -o -name 'libcrypto.so*' \)
-
-readelf -d /opt/Caelispect/bin/Caelispect | grep -E 'RPATH|RUNPATH'
-
-应该输出类似
-libssl.so -> libssl.so.3
-libssl.so.3 -> libssl.so.3.6.2
-libssl.so.3.6.2
-
-以上两组命令是用来确认 Linux 安装包里的 OpenSSL 是否完整、程序是否会优先加载它们。
-
-find /opt/Caelispect/bin -maxdepth 1 \
-  \( -name 'libssl.so*' -o -name 'libcrypto.so*' \)
-列出客户端目录中的 OpenSSL 动态库。应看到 libssl.so.3、libcrypto.so.3 及其实际版本文件；缺少 libssl.so.3 就会导致 TLS 初始化失败。
-第二组：
-readelf -d /opt/Caelispect/bin/Caelispect | grep -E 'RPATH|RUNPATH'
-查看程序的动态库搜索路径。期望结果：
-RUNPATH: [$ORIGIN]
-$ORIGIN 表示“程序自身所在目录”，即 /opt/Caelispect/bin。这样程序会使用随安装包提供的 OpenSSL 3，而不是系统里较旧的 OpenSSL 1.1。
-
-*** solution: modify cmakefile
-不再只安装 $<TARGET_FILE:OpenSSL::SSL>. 改为复制 Conan OpenSSL 目录中完整文件链：
- # Qt resolves its OpenSSL TLS backend dynamically on Linux. Deploy the Conan
- # OpenSSL pair next to the executable and make that directory discoverable so
- # older distributions do not fall back to an incompatible system OpenSSL 1.1.
- if(LINUX AND NOT ANDROID)
-     set_target_properties(${PROJECT} PROPERTIES
-         BUILD_RPATH "$ORIGIN"
-         INSTALL_RPATH "$ORIGIN"
-     )
-     install(DIRECTORY "$<TARGET_FILE_DIR:OpenSSL::SSL>/"
-         DESTINATION "${RUNTIME_DEPS_DIR}"
-         COMPONENT Caelispect
-         USE_SOURCE_PERMISSIONS
-         FILES_MATCHING
-         PATTERN "libssl.so*"
-         PATTERN "libcrypto.so*"
-     )^M
- endif()
-
-** amez
-git clone https://github.com/amnezia-vpn/amnezia-client.git
-cd amnezia-client
-git submodule update --init --recursive
-
-# Then either use the script:
-QT_INSTALL_DIR=/path/to/Qt deploy/build.sh
-
-sed -i 's/\r$//' ./deploy/build.sh
-
-# Or manually with CMake:
-cmake -S . -B build
-cmake --build build
-
-*** Kernel module (Amne — for server or if needed)
-For the kernel module, install the prerequisites and add the PPA:
-
-bash
-sudo apt install -y software-properties-common python3-launchpadlib gnupg2 linux-headers-$(uname -r)
-sudo add-apt-repository ppa:amnezia/ppa
-sudo apt install -y amneziawg
 
 * Qt6Keychain
 ## 1. `qt6keychain` 是什么
@@ -1723,7 +1356,6 @@ splitTunnelSites = []
 没有对应路由：流量不走隧道。
 因此，如果你希望完全由服务端策略决定，最干净的做法是删除客户端 Split Tunnel UI及本地配置逻辑，直接执行 API 下发的 AllowedIPs。仅仅让配置保持为空也能达到默认效果，但仍保留了用户以后开启和修改分流策略的能力。
 * dns
-
 wireguard 导入这个配置开启后，解析域名的dns为什么就变成 114.114.114.114 这个dns 只是设置在虚拟网卡上的
 
 为什么虚拟网卡的 DNS 会覆盖全局 DNS？

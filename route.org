@@ -1,3 +1,4 @@
+* SNAT --> refer to ./SNAT.md
 * windows
 route add 114.114.114.114 mask 255.255.255.255 10.8.0.110 metric 5
 route delete 114.114.114.114
@@ -20,8 +21,13 @@ Get-NetIPAddress -IPAddress 10.8.0.10 |
   Select-Object InterfaceAlias, InterfaceIndex, IPAddress
 - 查看该目标实际选中的路由：
 Get-NetRoute -DestinationPrefix 192.168.1.218/32 | Format-List
+--> route whose destination prefix is exactly 192.168.1.115/32
+
 - 测试端口连通性：
 Test-NetConnection 192.168.1.218 -Port 8642 -InformationLevel Detailed
+
+- find the exact route for a ipv4
+Find-NetRoute -RemoteIPAddress 192.168.1.213
 
 * get particular route on linux
  ip route get 192.168.1.35
@@ -34,3 +40,309 @@ Test-NetConnection 192.168.1.218 -Port 8642 -InformationLevel Detailed
 
 192.168.1.35 dev wg0 src 10.66.66.1 uid 0
     cache
+
+ip -details link show wg0
+* 192.168.1.0/25 divides a standard /24 network into two smaller subnets,
+Key Details for 192.168.1.0/25
+• CIDR Notation / Prefix: /25 (25 bits for network, 7 bits for hosts)
+• Subnet Mask: 255.255.255.128
+• Network Address: 192.168.1.0
+• Usable Host Range: 192.168.1.1 to 192.168.1.126 (126 usable hosts)
+• First Usable Host: 192.168.1.1
+• Last Usable Host: 192.168.1.126
+• Broadcast Address: 192.168.1.127
+
+The Second Subnet in this Split
+
+If you divide 192.168.1.0/24 into two /25 subnets, the companion second half is:
+• Network Address: 192.168.1.128/25
+• Usable Host Range: 192.168.1.129 to 192.168.1.254
+• Broadcast Address: 192.168.1.255
+Communication between devices in 192.168.1.0/25 and 192.168.1.128/25 requires a router or layer 3 device because they belong to different logical subnets.
+
+如果添加了192.168.1.128这个路由，windows会自动添加一条广播路由,为了让 Windows 明确知道：发往该子网广播地址的包，应交给哪个接口处理。
+192.168.1.127  255.255.255.255            在链路上          10.8.0.2    261    Local (系统自动添加)
+192.168.1.128  255.255.255.128            在链路上          10.8.0.2  48570    NetMgmt(客户端/手动添加)
+
+* route protocol
+Get-NetRoute | Select-Object InterfaceAlias, DestinationPrefix, NextHop, RouteMetric, Protocol | Format-Table -AutoSize
+Get-NetRoute -Protocol NetMgmt
+NetMgmt explicitly represents routes configured through network management tools (such as manual configuration)
+* 服务端路由
+ip route
+# 主路由表 没有hvpn0
+default via 192.168.1.1 dev ens34 proto static
+10.8.0.0/24 dev ztrust0 proto kernel scope link src 10.8.0.1
+10.8.0.2 dev hvpn0 proto bgp scope link
+10.8.0.3 dev hvpn0 proto bgp scope link
+10.8.0.9 dev hvpn0 proto bgp scope link
+172.17.0.0/16 dev docker0 proto kernel scope link src 172.17.0.1 linkdown
+172.18.0.0/16 dev br-4673612e3f8b proto kernel scope link src 172.18.0.1
+172.19.0.0/16 dev br-d44838b93ec1 proto kernel scope link src 172.19.0.1
+192.168.1.0/24 dev ens34 proto kernel scope link src 192.168.1.164
+
+客户端会话建立后，服务端应自动给 hvpn0 添加 10.8.0.1/32。 最后一个使用该地址的会话断开后，会自动清理
+
+** hvpn0 不在主路由表里
+ip -4 addr show dev hvpn0
+18: hvpn0: <POINTOPOINT,MULTICAST,NOARP,UP,LOWER_UP> mtu 1400 qdisc mq state UP group default qlen 500
+    inet 10.8.0.1/32 scope global hvpn0:hvp
+       valid_lft forever preferred_lft forever
+ip -4 route show table local dev hvpn0
+local 10.8.0.1 proto kernel scope host src 10.8.0.1
+
+** 主路由表和local路由表
+Linux 把路由分在不同的表里，常见的是 local 表和main（主路由）表。
+表	作用	查看命令
+local	判断哪些地址属于本机，报文应该交给本机程序	ip route show table local
+main	决定去其他地址时，从哪个接口、经哪个网关发送	ip route
+
+ip -4 route show table all 查看全部
+* 服务端排查无法通过隧道访问内网
+** tdlr: hvpn0 通往 ens34 被防火墙限制了
+# 允许 VPN 客户端经 ens34 访问目标，所有协议
+sudo iptables -I DOCKER-USER 1 \
+  -i hvpn0 -o ens34 \
+  -j ACCEPT
+
+# 仅允许对应的返回流量进入 VPN
+sudo iptables -I DOCKER-USER 1 \
+  -i ens34 -o hvpn0 \
+  -m conntrack --ctstate ESTABLISHED,RELATED \
+  -j ACCEPT
+
+hvpn0 → ens34：允许客户端主动发起的所有协议、目标和端口流量。
+ens34 → hvpn0：只允许这些连接的返回流量（ESTABLISHED,RELATED），不允许内网主机随意主动连接 VPN 客户端。
+*** 删除: 插入时的 -I DOCKER-USER 1 换成 -D DOCKER-USER，按规则内容删除
+*** test:按照单独ip/proto 放行
+sudo iptables -D DOCKER-USER \
+  -i hvpn0 -o ens34 \
+  -d 192.168.1.208/32 -p icmp \
+  -j ACCEPT
+
+sudo iptables -D DOCKER-USER \
+  -i ens34 -o hvpn0 \
+  -m conntrack --ctstate ESTABLISHED,RELATED \
+  -j ACCEPT
+** sysctl net.ipv4.ip_forward
+net.ipv4.ip_forward = 1
+
+** ip -4 addr show hvpn0
+18: hvpn0: <POINTOPOINT,MULTICAST,NOARP,UP,LOWER_UP> mtu 1400 qdisc mq state UP group default qlen 500
+    inet 10.8.0.1/32 scope global hvpn0:hvp
+       valid_lft forever preferred_lft forever
+这说明 **`hvpn0` 已启用，服务端在这个 TUN 接口上配置了网关地址 `10.8.0.1/32`**。
+
+```text
+<POINTOPOINT,MULTICAST,NOARP,UP,LOWER_UP>
+```
+
+- `POINTOPOINT`：点对点类型的接口。
+- `MULTICAST`：支持多播能力标记。
+- `NOARP`：不使用 ARP；TUN 处理 IP 包，不处理以太网帧。
+- `UP,LOWER_UP`：接口已启用，底层状态也为就绪。
+
+其他字段：
+
+- `mtu 1400`：接口的 IP 包 MTU 为 1400 字节。
+- `qdisc mq`：使用多队列排队规则，与多队列 TUN 对应。
+- `qlen 500`：发送队列长度设置。
+- `18`：接口索引，可能随重新创建而变化。
+
+地址这一行：
+
+```text
+inet 10.8.0.1/32 scope global hvpn0:hvp
+```
+
+- **`10.8.0.1/32`**：只给接口配置这一个地址，**不会因此自动创建整个 `10.8.0.0/24` 的直连路由**。
+- `scope global`：普通单播地址作用域，不表示它是公网 IP。
+- `hvpn0:hvp`：地址标签，本项目用它标记服务端管理的地址，不是另一张网卡。
+- `valid_lft forever`：内核不按时间自动过期；服务端仍可在会话结束时删除它。
+
+
+这正符合项目的动态配置方式：从客户端 VIP `10.8.0.10` 推导网关 `.1`，分别配置网关地址和客户端专用路由。
+** ip -4 route get 192.168.1.208
+192.168.1.208 dev ens34 src 192.168.1.164 uid 0
+    cache
+means: the traffic dest to 192.168.1.208 go through ens34
+** ip -4 route show dev hvpn0
+这条路由表示：
+
+```text
+10.8.0.10 proto bgp scope link
+```
+
+- **`10.8.0.10`**：目标是单个 IP，相当于 `10.8.0.10/32`。
+- **经 `hvpn0` 发送**：因为你查询时指定了 `dev hvpn0`，所以输出省略了接口名。
+- **`scope link`**：直接走这个接口，不需要再经过下一跳网关。对 TUN 来说，就是把数据包交给读取 `hvpn0` 的 VPN 服务端程序。
+- **`proto bgp`**：路由的协议编号标记是 **186**，Linux 将它显示为 `bgp`。本项目也用编号 186 标记自己管理的会话路由，**不代表真的运行了 BGP**。
+
+结合项目实现，这通常表示：**客户端获得了 VPN 地址 `10.8.0.10`，服务端为它安装了一条经 `hvpn0` 的专用路由。**
+结合ip -4 addr show hvpn0结果：
+```text
+10.8.0.1/32   → 服务端的 VPN 网关地址
+10.8.0.10/32  → 客户端地址，经 hvpn0 转发
+```
+
+** sudo nft list table ip hvpn_hvpn0
+table ip hvpn_hvpn0 {   # 名为 hvpn_hvpn0 的 IPv4 规则表
+        chain postrouting {
+                type nat hook postrouting priority srcnat; policy accept;     # 在数据包路由决定完成、即将离开服务器时执行源地址转换。`policy accept` 表示本链默认放过，不代表其他防火墙链也会放行jk
+                iifname "hvpn0" oifname != "hvpn0" counter packets 0 bytes 0 masquerade  # 只匹配：从 VPN 网卡 hvpn0 进入，准备从其他网卡出去的流量, masquerade: IP 改为实际出口网卡的 IP
+        }
+}
+            counter packets 0 bytes 0
+            表示当前尚未有流量命中这条规则。NAT 链通常只处理连接的首包，这个计数不是 VPN 全部流量的累计值。这条规则处理的是 VPN 建立后的转发流量，不负责放行客户端连接服务器的 14433/TCP
+
+** 服务器缺少 HVPN 的转发放行规则 hvpn0 → ens34 没有被放行主要是对照下面三条命令：
+
+```bash
+# 1. 查看转发入口和默认策略
+sudo iptables -nvL FORWARD --line-numbers
+
+# 2. 查看管理员自定义的转发放行规则
+sudo iptables -nvL DOCKER-USER --line-numbers
+
+# 3. 查看 Docker 转发链是否会放行
+sudo iptables -nvL DOCKER-FORWARD --line-numbers
+```
+
+`.164` 当时的结果是：
+
+```text
+Chain FORWARD (policy DROP ...)
+1 ... DOCKER-USER
+2 ... DOCKER-FORWARD
+```
+
+`DOCKER-USER` 里只有针对 `ztrust0` 的放行：
+
+```text
+ACCEPT ... out ztrust0 ... RELATED,ESTABLISHED
+ACCEPT ... in  ztrust0 ... DNAT
+ACCEPT ... in  ztrust0 out ens34
+```
+
+没有 `hvpn0` 的规则，而 Docker 链也没有放行 `hvpn0 → ens34`。因此这类报文走到 FORWARD 链末尾，会被默认策略 **DROP** 丢弃。
+
+`.106` 则是：
+
+```text
+Chain FORWARD (policy ACCEPT ...)
+```
+
+同样没有匹配放行规则时，它默认允许通过。
+
+**判断依据是“整条转发路径没有允许规则，最后默认 DROP”，不能只凭搜索不到 `hvpn0` 就断定。** 若机器还有独立的 nftables 链，也要结合 `sudo nft -a list ruleset` 检查。
+
+*** 详细解释 iptables 执行结果
+**** iptables -nvL DOCKER-USER --line-numbers
+Chain DOCKER-USER (1 references)
+num   pkts bytes target     prot opt in     out     source               destination
+1      984 99489 ACCEPT     0    --  *      ztrust0  0.0.0.0/0            0.0.0.0/0            ctstate RELATED,ESTABLISHED
+2        0     0 ACCEPT     0    --  ztrust0 *       0.0.0.0/0            0.0.0.0/0            ctstate DNAT
+3     1186 86094 ACCEPT     0    --  ztrust0 ens34   0.0.0.0/0            0.0.0.0/0
+
+这是 **FORWARD 链**，负责处理“经过这台服务器转发”的流量，比如 VPN 客户端访问内网、Docker 容器访问外网。访问服务器自身 `14433` 端口走的是 **INPUT 链**。
+
+命令参数：
+
+- `-n`：用数字显示 IP、端口，不解析名称。
+- `-v`：显示流量计数和接口。
+- `-L FORWARD`：列出 FORWARD 链。
+- `--line-numbers`：显示规则序号。
+
+你的输出表示：
+
+```text
+Chain FORWARD (policy DROP 160 packets, 8464 bytes)
+```
+
+没有被规则明确接受或丢弃、最终走到链末尾的报文，默认 **DROP**。这里有 **160 个包、8464 字节**因默认策略被丢弃；不包含其他规则主动 DROP 的计数。
+
+两条规则按顺序执行：
+
+| 规则 | 含义 |
+|---|---|
+| `1 → DOCKER-USER` | 先进入 Docker 提供的用户自定义过滤链，匹配了 48656 个包 |
+| `2 → DOCKER-FORWARD` | 从上一条链返回后，再进入 Docker 的转发处理链，匹配了 46480 个包 |
+
+`prot 0` 表示所有协议，接口 `*` 和地址 `0.0.0.0/0` 表示不限制接口和地址。
+
+**跳进子链不等于放行**：子链若 `ACCEPT` 或 `DROP`，处理就结束；若 `RETURN` 或普通子链走到末尾，则返回继续下一条。两条计数不能相加，同一个包可能经过两条。
+
+要判断 VPN 转发有没有被拦，需要继续看子链：
+
+```bash
+sudo iptables -nvL DOCKER-USER --line-numbers
+sudo iptables -nvL DOCKER-FORWARD --line-numbers
+```
+
+如果 VPN 流量经过这两条链都没有被接受，最终就会被 FORWARD 的默认 `DROP` 丢弃。
+
+****  iptables -nvL DOCKER-USER --line-numbers
+Chain DOCKER-USER (1 references)
+num   pkts bytes target     prot opt in     out     source               destination
+1      984 99489 ACCEPT     0    --  *      ztrust0  0.0.0.0/0            0.0.0.0/0            ctstate RELATED,ESTABLISHED
+2        0     0 ACCEPT     0    --  ztrust0 *       0.0.0.0/0            0.0.0.0/0            ctstate DNAT
+3     1186 86094 ACCEPT     0    --  ztrust0 ens34   0.0.0.0/0            0.0.0.0/0
+
+这三条是在 **FORWARD 转发路径上放行 `ztrust0` 流量**：
+
+| 规则 | 含义 | 命中包数 |
+|---|---|---:|
+| 1 | 放行出口为 `ztrust0`、属于已有连接或关联连接的流量，通常是回包 | 984 |
+| 2 | 放行从 `ztrust0` 进入、已进行 DNAT（目标地址转换）的连接流量，例如访问映射到容器的端口 | 0 |
+| 3 | 放行从 `ztrust0` 进入、从 `ens34` 发出的流量，例如 VPN 客户端访问局域网或外网 | 1186 |
+
+典型来回路径：
+
+```text
+VPN 客户端 → ztrust0 → ens34 → 内网目标    命中规则 3
+VPN 客户端 ← ztrust0 ← ens34 ← 内网回包    命中规则 1
+```
+
+**这些计数说明有流量被规则接受，但不能单凭计数证明某次访问已成功。** 路由、NAT 和其他 nftables 链仍可能影响最终结果。
+
+另外，你的国密服务端使用的是 **`hvpn0`**。这三条指定了 `ztrust0`，**不会放行 `hvpn0` 的转发流量**。如果当前排查的是国密 VPN，`hvpn0` 流量会继续进入后面的 `DOCKER-FORWARD`；那里也没有放行的话，就会落到 FORWARD 默认的 `DROP`。
+**** iptables -nvL DOCKER-FORWARD --line-numbers
+Chain DOCKER-FORWARD (1 references)
+num   pkts bytes target     prot opt in     out     source               destination
+1    46492  244M DOCKER-CT  0    --  *      *       0.0.0.0/0            0.0.0.0/0
+2    23974  168M DOCKER-ISOLATION-STAGE-1  0    --  *      *       0.0.0.0/0            0.0.0.0/0
+3    23974  168M DOCKER-BRIDGE  0    --  *      *       0.0.0.0/0            0.0.0.0/0
+4        0     0 ACCEPT     0    --  docker0 *       0.0.0.0/0            0.0.0.0/0
+5    23258  168M ACCEPT     0    --  br-4673612e3f8b *       0.0.0.0/0            0.0.0.0/0
+6        0     0 ACCEPT     0    --  br-d44838b93ec1 *       0.0.0.0/0            0.0.0.0/0
+
+这条链主要放行 **Docker 容器流量**：
+
+| 规则 | 作用 |
+|---|---|
+| 1 → `DOCKER-CT` | 通常放行发往 Docker 网桥的已有连接回包，具体以子链内容为准 |
+| 2 → `DOCKER-ISOLATION-STAGE-1` | 检查 Docker 网桥之间的网络隔离 |
+| 3 → `DOCKER-BRIDGE` | 检查发往容器的流量，包括发布端口 |
+| 4～6 `ACCEPT` | 放行从对应 Docker 网桥进入的转发流量 |
+
+**这里没有直接放行 `hvpn0 → ens34` 的规则。** 规则 4～6 只匹配 Docker 网桥，不匹配 `hvpn0`。
+
+结合前面的规则，国密 VPN 访问内网可能走：
+
+```text
+hvpn0 → DOCKER-USER（只放行 ztrust0，未匹配）
+      → DOCKER-FORWARD（未匹配 Docker 放行规则）
+      → FORWARD 默认 DROP
+```
+
+如果目标经 `ens34` 访问、没有命中子链的其他规则，就会被这样丢弃。**即使已开启 IP 转发和 SNAT，也仍需要 FORWARD 放行规则。**
+
+要完成确认，再查看：
+
+```bash
+sudo iptables -nvL DOCKER-CT --line-numbers
+sudo iptables -nvL DOCKER-ISOLATION-STAGE-1 --line-numbers
+sudo iptables -nvL DOCKER-BRIDGE --line-numbers
+```
+
+目前可以确认：`ztrust0` 有专门的转发放行规则，而你贴出的规则中，`hvpn0` 没有对应配置。

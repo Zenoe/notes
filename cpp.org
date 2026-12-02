@@ -310,14 +310,9 @@ temporary objects returned from functions
 ** T & only binds to Lvalues
 T const& binds to const Lvalues and Rvalues
 T && bind to rvalue of type T only
-
-
 * std::move
-casts an expression to an rvalue
 It casts its argument to an rvalue reference, telling the compiler: “it’s safe to steal/move data from this object now.”
-
 #+begin_src c++
-
 void foo(int &x) {cout << x;}
 void bar(int const& x) {cout<<X;}
 void baz(int &&x){cout << x};
@@ -326,14 +321,14 @@ foo(i);  // OK
 foo(move(i));//ERROR:lvalue refcannot bind to rvalue
 
 bar(i);// OK
-bar(move(i));// compile and work, but no move actually happens
+bar(move(i));// compile and work, but no move actually happens, cannot move into a const&
 
 baz(i);// ERROR:rvalue ref cannot bind to lvalue
 baz( move(i));// 0K
 
 void foo(std::vector<std::string> vec);
 // If you call foo(myvec);, myvec is copied into foo's parameter.
-// If you call foo(std::move(myvec));, myvec is moved (if a move constructor is available).
+// If you call foo(std::move(myvec));, myvec is moved (if a move constructor is available), here vec is qualified.
 
 // inside function
 void bar(std::vector<std::string> vec) {
@@ -350,31 +345,6 @@ std::vector<std::string> make_vec() {
 }
 #+end_src
 
-
-** cannot move into a const&
-std::move produces an rvalue reference (T&&)
-A const& cannot bind to a non-const rvalue reference (T&&)
-const &it enforces const correctness—meaning the referenced object cannot be modified. But moving from an object requires modifying it
-
-complie ok, no move happens, copy happens
-#include <utility>
-#include <string>
-
-void takeString(const std::string& str) {
-    // str is const; cannot be modified (and thus cannot be moved from)
-}
-
-int main() {
-    std::string s = "Hello";
-    takeString(std::move(s)); // Compiles, but no move happens! copy happens
-    // s is still valid here (no move occurred)
-}
-Even though std::move(s) converts s to an rvalue reference (std::string&&), the function takeString takes a const std::string&, which does not allow modification.
-Thus, no move happens, and a copy is performed instead (if needed).
-
-void takeString(std::string&& str) {
-    std::string stolen = std::move(str); // Now moving is possible!
-}
 ** For fundamental types like int, using std::move in swap operations makes no difference in terms of performance or behavior
 always use sdt::swap
 * class/struct
@@ -523,21 +493,10 @@ return p.get(); // BAD
 MyClass* getGlobalInstance() {
     return &global;
 }
-*** When unique_ptr Might Still Be Better
-Even for large objects, consider unique_ptr when:
-1. NRVO can't be guaranteed - In complex control flows, compilers might not apply NRVO
-2. Polymorphism needed - When returning derived classes through base pointer
-3. Optional/nullable return - When you need to potentially return "no object" (nullptr)
-4. Object lifetime requirements - When the object must outlive the current scope
-
-
 
 * unique_ptr
-error: 尝试引用已删除的函数
-
 std::unique_ptr不能拷贝，只能移动
 #+begin_src cpp
-
 std::vector<std::unique_ptr<ClipItem>> Clipboard::getItems(int start, int limit ) {
     return filteredItems;  // ❌ 错了，禁止拷贝
     return std::move(filteredItems);// ✅ OK
@@ -618,39 +577,14 @@ std::shared_ptr<const std::deque<std::wstring>> HistoryManager::all() const {
 
 #+end_src
 * function param
-
 | void f(std::vector<T>&&)      | Function steals/consumes the parameter   |
 | void f(const std::vector<T>&) | Read-only access                         |
 | void f(std::vector<T>&)       | Will modify input, caller sees changes   |
 | void f(std::vector<T> v)      | “Take or copy” owner, lets caller decide |
-void append_data(std::vector<int> x) {}
-
-std::vector<int> mydata = {1,2,3};
+void append_data(std::vector<int> x)
+std::vector<int> mydata = {1,2}
 append_data(mydata);         // copy
 append_data(std::move(mydata)); // move
-
-** string param
-| Function Arg            | Called with     | Copies made before stored                                  |
-| const std::wstring&     | lvalue (text)   | 0                                |
-| const std::wstring&     | rvalue (L"abc") | 0 (const& binds to it)        |
-| std::wstring (by value) | lvalue          | 1 (copy into parameter, then move into storage if std::move used) |
-| std::wstring (by value) | rvalue          | 0 or 1 (move into param, move into storage)              |
-#+begin_src cpp
-
-// define arg as const & or string_view is ok, avoiding copying on function call
-// the push_back will do the copy after all
-void push(const std::wstring & text, const size_t caret) {
-	if (undo_stack.size() < max_size) {
-		// push_back do the copy
-		undo_stack.push_back({ text, caret });
-              // if text is wstring_view
-		//undo_stack.push_back({ std::wstring(text), caret });
-	}
-	else {
-		undo_stack.erase(undo_stack.begin());
-	}
-}
-#+end_src
 
 ** vector param
 |                                 | copy made? | can modify? | typical usage                      |
@@ -663,20 +597,8 @@ sort_items(xx);
 | Function Param                         | fun(item)       | fun(std::move(item)) |
 | void fun(std::vector<std::string>&& a) | Error! (lvalue) | OK (move, rvalue)    |
 | void fun(std::vector<std::string> a)   | OK (copy)       | OK (move)            |
-* Execution Order on Destruction
-After the destructor body has run the destructors of all data members are executed in reverse declaration order
 * Ownership
 An object is said to be an owner of a resource (memory, file handle, connection, thread, lock, …) if it is responsible for its lifetime (initialization/creation, finalization/destruction).
-
-* C++ uses Value Semantics
-= variables refer to objects themselves, i.e., they are not just references/pointers
-
-This is the default behavior for fundamental types (int, double, etc.) in almost all programming languages and also the default for user-defined types in C++:
-
-deep copying: produces a new, independent object; object (member) values are copied
-deep assignment: makes value of target equal to that of source object
-deep ownership: member variables refer to objects with same lifetime as containing object
-value-based comparison: variables compare equal/less/… if their values are equal/less/…
 
 * The Rule of Zero
 = (try to) write zero special member functions
@@ -987,11 +909,10 @@ const std::string& getBadRef() {
 
 #+end_src
 * virtial function
-- 多态, 纯虚接口,
 dtor 要virtual 如果要通过父亲指针删除子对象
 如果有虚函数，通常是要多态，被继承，此时要定义虚 dtor
 you can mark it as final to prevent inheritance issues.
-如果有虚函数，编译器会为每个对象建立vtable,影响性能
+如果有虚函数，编译器会为每个class建立vtable,影响性能
 
 when a fun is virtual, derived class can override it
 the correct fun is resolved at runtime(dynamic dispatch) instead of compile-time(static dispatch)
@@ -1036,8 +957,7 @@ int main() {
 
 }
 
-✔ Always make destructors virtual in base classes.
-✔ Use override (C++11+) to catch mistakes in derived classes.
+✔ Use override (C++11+) to catch (catch signature mismatches)mistakes in derived classes.
 ✔ Prefer final for classes/methods that shouldn’t be overridden.
 ✔ Avoid virtual in performance-critical sections (use std::variant or CRTP instead).
 

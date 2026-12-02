@@ -1,6 +1,31 @@
 tcpdump -i any port 8000 -n
+tcpdump -i any -nn -tttt -vvv 'host 10.8.0.2 and tcp port 7680'
 tcpdump icmp
 
+* ssh 到192.168.1.106失败
+在192.168.1.106上抓包
+sudo tcpdump -ni any 'tcp port 22'
+
+在你的电脑重新执行：
+ssh -o ConnectTimeout=5 root@192.168.1.106
+
+同时在 106 上运行：
+ip route get 你的电脑IP
+确认返回你电脑的流量走哪个接口和网关
+
+发现
+你的电脑 192.168.1.35 → ens34 → 106:22   SYN
+106:22 → wg0 → 192.168.1.35             SYN-ACK
+106 的 SSH 回包走进了 WireGuard 接口 wg0，没有从局域网接口 ens34 返回
+
+在 106 上执行以下命令，确认是哪条路由或策略把流量导向 wg0：
+ip route get 192.168.1.35 from 192.168.1.106
+ip rule show
+ip route show table all
+sudo wg show wg0 allowed-ips
+
+删除
+sudo ip route del 192.168.1.35 dev wg0
 * wireshark
 发往 10.8.0.4 的 HTTP 流量	ip.dst == 10.8.0.4 && http
 发往 10.8.0.4 的 HTTP 请求	ip.dst == 10.8.0.4 && http.request
@@ -16,3 +41,54 @@ dns or ip.addr == 180.112.45.180 or ip.addr == 222.186.177.145 or ip.addr == 180
 ** Wireshark 保存Filter的删除方法
 C:\Users\ 用户名 \AppData\Roaming\Wireshark文件夹下有一个preferences文件,
 打开文件搜搜  ####### Filter Expressions ######## ,看到所有保存的Filter,三行一组,可删除
+
+* 追踪vpn流量
+客户端连接后未操作就有后台流量
+tcpdump -i hvpn0 -nn -tttt -q -s 96 -c 1000  'host 10.8.0.2'
+
+或者只检查某条下发路由，例如 192.168.1.0/24：
+sudo timeout 90 tcpdump -i hvpn0 -nn -tttt -q -s 96 -c 1000 'host 10.8.0.2 and net 192.168.1.0/24'
+
+查看确实有流量
+10.8.0.2.59535 > 192.168.1.34.7680: tcp 0
+10.8.0.2.59536 > 192.168.1.25.8018: tcp 0
+
+在windows 查看对应进程
+while ($true) {
+    $connections = Get-NetTCPConnection |
+        Where-Object {
+            $_.RemoteAddress -in @('192.168.1.34', '192.168.1.25') -and
+            $_.RemotePort -in @(7680, 8018)
+        }
+
+    if ($connections) {
+        $connections | ForEach-Object {
+            $proc = Get-Process -Id $_.OwningProcess -ErrorAction SilentlyContinue
+
+            [pscustomobject]@{
+                LocalAddress  = $_.LocalAddress
+                LocalPort     = $_.LocalPort
+                RemoteAddress = $_.RemoteAddress
+                RemotePort    = $_.RemotePort
+                PID           = $_.OwningProcess
+                Process       = $proc.ProcessName
+            }
+        }
+
+        break
+    }
+
+    Start-Sleep -Milliseconds 500
+}
+LocalAddress  : 192.168.1.32
+LocalPort     : 62160
+RemoteAddress : 192.168.1.34
+RemotePort    : 7680
+PID           : 20416
+Process       : svchost
+
+如果进程是 svchost.exe，再查询其承载的服务
+tasklist /svc /fi "PID eq 20416"
+映像名称                       PID 服务
+========================= ======== ====
+svchost.exe                  20416 DoSvc

@@ -1,3 +1,23 @@
+* Unknown CMake command "qt6_deploy_qml_imports"
+root/cmakelists.txt
+    # fix by add the find_package in the root cmakelists.txt
+    find_package(Qt6 REQUIRED COMPONENTS Core Network)  #新增的
+    if(NOT IOS AND NOT ANDROID)
+        add_subdirectory(platformnetwork)   # 这里面不也有 find_package(Qt6 REQUIRED COMPONENTS Core Network)吗，跟上面不是重复了？
+        不重复，作用域不同，在跟目录加可以在不同子目标里共享一个Qt目标，在client里注册的 QML 部署支持，在其它目标里也能用上
+    endif()
+    add_subdirectory(client)
+
+client/cmakelists.txt
+    set(PACKAGES
+        Core Gui Network
+        Quick Svg QuickControls2  // 注册了qml支持
+        Core5Compat Concurrent LinguistTools
+    )
+
+platformnetwork → 首次加载 Qt，仅 Core/Network
+client         → 在另一目录作用域加载 Quick/QML
+service
 
 * ChildWidget — forwards the signal upward:MainWindow — owns the slot and all logout logic:
 * SingleShotConnection 只有在对应信号触发后才会自动断开。

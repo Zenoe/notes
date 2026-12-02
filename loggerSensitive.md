@@ -3,7 +3,7 @@
 ## 脱敏控制
 `<redacted; chars=...>` 由认证模块统一日志脱敏控制：
 
-[authenticationController.cpp](C:/Users/2004l/source/repos/caelispect/client/authentication/src/authenticationController.cpp:122)
+[authenticationController.cpp]
 
 字段规则在 `isSensitiveField()`：
 

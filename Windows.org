@@ -1,3 +1,29 @@
+* lib and dll
+lib 两种
+  1. 包含函数实现，链接时并入exe
+  2. 作为dll的导入表，给链接器看的 DLL接口索引，链接时提供函数地址，在exe中生成导入表和IAT信息
+** dll 加载方式两种
+1. 静态导入，需要
+   阶段	需要什么	做什么
+    编译	.h	知道 Add 的参数、返回值，生成调用代码
+    链接	导入库 .lib	解析 Add 符号，在 EXE 中生成导入表和 IAT 等信息
+    运行	.dll	加载器找到实际函数，并填写 IAT
+2. 动态导入: 通常不会出现在 exe 的静态导入表和 IAT 中
+   LoadLibrary + GetProcAddress
+   去哪个 DLL 找哪个函数”的工作，改由你在运行时明确完成
+** 如何引用dll
+- 通过配置引用SampleMath.dll
+1. C/C++ → 常规 → 附加包含目录
+   添加 third_party/SampleMath/include
+2. 链接器 → 常规 → 附加库目录
+   添加 third_party/SampleMath/lib/x64
+3. 链接器 → 输入 → 附加依赖项
+   添加 SampleMath.lib
+4. 把 SampleMath.dll 放到生成的 PeSample.exe 同目录。
+
+- 通过引用了 SampleMath 工程来引用SampleMath.dll (dll工程就在同一个sln)
+ 右键工程引用，添加引用，选择SampleMath工程
+
 * server silo
 The first element that defines a server silo is the existence of a custom object manager root directory object
 Object Manager（对象管理器）：Windows 内核负责管理所有内核对象（进程、线程、文件、注册表键、事件等）的组件。所有对象都存在于一个命名空间层次结构中，根为 \。
