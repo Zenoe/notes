@@ -1,0 +1,30 @@
+* 设备授权服务暂不可用
+服务端请求控制中心证书时/api/gateway/gm-certificates/authorize
+查询deviceId和证书是否绑定
+故障原因是控制中心 8443 的 HTTPS 证书与访问 IP 不匹配
+8443 的证书 SAN 包含 127.0.0.1，没有 192.168.1.144
+* network.rollback socket_error=0 recovery.old-interface-present
+隧道助手关闭旧 Wintun 网卡，最多等约 3 秒。Windows 接口表里仍有旧 LUID(旧网卡记录仍在)，就返回 recovery.old-interface-present 并中止自动重连。随后，本地服务接手恢复，才执行了「PnP 设备已消失，可以忽略残留记录」的逻辑
+| `caelispect-gm-tunnel.exe` | 关闭旧 Wintun 网卡后，按旧网卡的 LUID 轮询 Windows 接口表，最多等约 3 秒。只要记录还在，就判定清理失败。这条路径没有查 PnP，也没有忽略残留记录。15:52:05，它报出 `recovery.old-interface-present`，随后结束本轮自动重连
+
+```
+现在流程是这样
+助手尝试重连
+  → 清理旧网卡失败
+  → 终止自动重连并退出
+
+本地服务接手
+  → 稍后确认旧网卡已清理
+  → 记录 GM cleanup confirmed
+  → 重新发起隧道连接
+```
+
+这是助手清理失败时的兜底流程。最后一步由客户端触发：
+助手清理失败，终止自动重连并退出
+  → 本地服务接手恢复
+  → 清理成功，记录 GM cleanup confirmed
+  → 服务发送清理完成消息
+  → 客户端收到消息，重新发起隧道连接
+不过，后来已移除 helper 对接口残留的判定。因此单纯 Windows 接口表记录滞留时，助手会继续原有自动重连，通常无需走这条兜底流程。
+
+兜底重连只针对之前已建立的隧道，且要求用户仍登录、未主动断开。

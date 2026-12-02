@@ -1,0 +1,674 @@
+todo:
+重启服务端/还是data_idle_timeout_ms过期，客户端出现： network.rollback socket_error=0 recovery.old-interface-present
+
+
+指定tongsuo位置
+cmake -S . -B build-release \
+  -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+  -DCMAKE_CXX_COMPILER=clang++ \
+  -DTONGSUO_ROOT=/opt/tongsuo \
+  -DHVPN_BUILD_LINUX=ON \
+  -DBUILD_TESTING=ON \
+  -DHVPN_SANITIZERS=OFF \
+  -DHVPN_TSAN=OFF \
+  -DHVPN_FUZZ=OFF \
+  -DHVPN_TEST_PKI=/root/guomi/gateway/production-server/pki-lab-20260928 \
+  -DCMAKE_INSTALL_PREFIX=/usr/local
+
+
+本地用户、设备与客户端证书指纹的绑定校验。
+可选 Redis 用户启用/禁用检查。
+
+采集结果的 ALLOW/MFA/BLOCK、终端激活和 MFA 是否全部完成，最终都需要网关取得后端可信结论，才能进入后续 UDP 建隧道阶段；客户端的“认证成功”通知本身不能作为授权依据
+
+find mtu on win
+netsh interface ipv4 show subinterfaces
+
+* 当前项目没有自动下载tongsuo安装、编译或打补丁的逻辑：
+- [FindTongsuo.cmake](C:/Users/2004l/source/repos/caelispect/gateway/production-server/cmake/FindTongsuo.cmake)：只查找 TONGSUO_ROOT 指定的现有安装。
+- [validate-ubuntu.sh](C:/Users/2004l/source/repos/caelispect/gateway/production-server/tools/validate-ubuntu.sh)：默认使用 /opt/tongsuo，只构建和测试服务端。
+- systemd 单元也没有安装铜锁的步骤。
+
+debug 测试时，隔离 Debug 工程的构建配置仍指向 /opt/tongsuo；此前运行 Exporter 测试时，我显式设置：
+LD_LIBRARY_PATH=/root/guomi/gateway/tongsuo-exporter-stage1-src
+这样测试进程才加载支持 TLCP Exporter 的修补库。未设置时，这个 Debug 二进制默认加载 /opt/tongsuo/lib64
+* serverName
+serverName 是 TLCP 服务端证书里的服务器名称，通常是证书的 SAN（主题备用名称）中的 DNS 名称
+客户端会用它校验连接的网关证书是否匹配
+TLCP 服务端证书是 server_sign.crt 和 server_enc.crt。我检查了两张证书的 SAN，都包含：
+DNS:gateway.lab
+因此客户端配置的 serverName 应为 gateway.lab
+
+查看SAN
+openssl x509 -in .\server_enc.crt -noout -ext subjectAltName
+==>
+X509v3 Subject Alternative Name:
+    DNS:gateway.lab
+
+
+** gm-credentials.json
+`serverName` 用于 **TLCP 服务端证书名称校验和 SNI**，
+
+传递关系是：
+
+```text
+gm-credentials.json 的 serverName
+→ access.name
+→ helper 参数 --name
+→ options.expectedHostname
+```
+
+在 [tongsuoTransport.cpp](C:/Users/2004l/source/repos/caelispect/client/tlcp/tongsuoTransport.cpp:125) 中用于：
+
+- `SSL_set1_host()`：校验服务端证书是否匹配这个名称。
+- `SSL_set_tlsext_host_name()`：发送 SNI，告知服务端请求的名称。
+
+例如：
+
+```json
+"controlHost": "192.0.2.1",
+"serverName": "vpn.example.com"
+```
+
+表示连接 `192.0.2.1`，但要求对方出示匹配 `vpn.example.com` 的可信证书。因此 `serverName` 应保留，并与网关证书中的名称一致。
+
+* credentialProfile 是客户端本地双证书配置的标识，用来选择哪套证书、私钥及信任配置。它不是密码，也不是服务端生成的证书内容。
+如 SPA 返回：
+```json
+"credentialProfile": "enterprise-gm"
+```
+
+客户端就在本机 `gm-credentials.json` 中查找：
+
+```json
+{
+  "profiles": {
+    "enterprise-gm": {
+      "serverName": "gm.example.com",
+      "allowedHosts": ["192.168.1.106"],
+      "pkiDirectory": "C:/secure/gm/enterprise"
+    }
+  }
+}
+```
+
+随后从该目录加载 CA、CRL、客户端签名证书和加密证书及各自私钥，并检查 SPA 下发的网关地址、证书名称是否匹配本地配置。
+
+**SPA 服务端无法自动获取客户端本地的这个值。** 目前设计需要部署时约定：管理员给某个租户或 GM 网关配置 `credentialProfile = enterprise-gm`，客户端安装凭据时也使用同一个标识，SPA 根据租户或网关配置返回它。标识相同，各终端的客户端证书和私钥仍应各自独立。
+
+如果当前每台客户端只有一套 GM 凭据，我更建议简化：**SPA 只下发网关地址、端口及证书校验名称，客户端自行选择本地默认凭据**。这样控制中心不需要了解客户端的证书配置名称。`credentialProfile` 是这次新增的设计约定，现有服务端并没有可直接读取的来源。
+* stage 1 ctest
+$env:Path="D:/Qt/6.10.3/msvc2022_64/bin;$env:Path"
+ctest --test-dir out/stage1-tests -C Release --output-on-failure
+
+* ifconfig is deprecated, replace by ip
+Action	        Old ifconfig Syntax	        Modern ip Replacement
+View all interfaces	ifconfig or ifconfig -a	ip a (or ip link show for just layer 2 data)
+Bring an interface UP	ifconfig eth0 up	ip link set eth0 up
+Bring an interface DOWN	ifconfig eth0 down	ip link set eth0 down
+Assign an IP address	ifconfig eth0 192.168.1.50 netmask 255.255.255.0	ip addr add 192.168.1.50/24 dev eth0
+Remove an IP address	ifconfig eth0 del 192.168.1.50	ip addr del 192.168.1.50/24 dev eth0
+
+-d : show detail
+ip -d link show dev hvpn0
+
+* server
+tail -F /root/guomi/gateway/production-server/pki-lab-20260928/state/audit.log
+
+如果使用 systemd：
+journalctl -u hvpn -f
+
+root@ubuntu production-server # cmake --build build-debug -j "$(nproc)"
+
+LD_LIBRARY_PATH=/root/guomi/gateway/tongsuo-exporter-stage1-src \
+./build-debug/hvpn-server --config /root/guomi/gateway/production-server/pki-lab-20260928/server.conf
+
+./build-debug/hvpn-server --config "$PWD/pki-lab-20260928/server.conf"
+tail -f /root/guomi/gateway/production-server/pki-lab-20260928/state/audit.log
+
+** tuntap
+服务端要求管理员提前创建 TUN 设备，服务进程只负责打开和使用它
+ip tuntap add dev hvpn0 mode tun multi_queue
+ip addr add 10.2.0.1/24 dev hvpn0
+# 启用udp后 服务端程序规定是1200
+ip link set hvpn0 mtu 1200 up
+
+ip link show hvpn0
+2. 查看 IP 地址
+ip addr show dev hvpn0
+
+
+查看 IPv4：
+ip -4 addr show dev hvpn0
+
+
+查看 IPv6：
+ip -6 addr show dev hvpn0
+
+
+3. 查看接口统计信息
+ip -s link show dev hvpn0
+
+
+现在使用控制中心分配 VIP 的模式，建议删除之前手动添加的 10.2.0.1/24：网关地址会根据控制中心返回的 VIP 自动添加，旧地址留在 TUN 上可能产生多余的 10.2.0.0/24 路由。
+先确认地址和路由：
+
+ip -4 addr show dev hvpn0
+-->  8: hvpn0: <POINTOPOINT,MULTICAST,NOARP,UP,LOWER_UP> mtu 1200 qdisc mq state UP group default qlen 500
+    inet 10.2.0.1/24 scope global hvpn0
+       valid_lft forever preferred_lft forever
+ip -4 route show dev hvpn0
+-->  10.2.0.0/24 proto kernel scope link src 10.2.0.1
+
+确认 10.2.0.1/24 不再被其他业务使用后，删除它：
+ip addr del 10.2.0.1/24 dev hvpn0
+
+例如控制中心返回 10.8.0.2/32，客户端连接后，服务端会添加网关地址 10.8.0.1/32 和客户端 VIP 路由。
+
+另外，你创建 TUN 时没有指定 user hvpn。如果服务以非 root 的 hvpn 用户运行，需要确认它有权限打开这个 TUN；若以 root 运行则无需因这一点重新创建
+
+*** 创建专用 TUN (以hvpny用户)
+
+下面假设服务以 hvpn 用户运行、TUN 名称为 hvpn0：
+id hvpn >/dev/null 2>&1 || useradd --system --no-create-home --shell /usr/sbin/nologin hvpn
+    - id hvpn：检查 hvpn 用户是否存在。
+    - >/dev/null 2>&1：隐藏检查结果和错误提示。
+    - ||：只有前面的检查失败，才执行后面的创建命令。
+    - useradd --system：创建系统用户。
+    - --no-create-home：不创建用户主目录。
+    - --shell /usr/sbin/nologin：禁止该用户通过登录 shell 交互登录。
+    如果用户已经存在，命令不会修改它。创建用户需要 root 权限
+
+# 仅在 hvpn0 尚不存在时执行
+ip tuntap add dev hvpn0 mode tun user hvpn multi_queue
+
+ip link set dev hvpn0 mtu 1200 up
+
+** server.conf
+resource_provider=control_center
+# resource_provider=local 使用服务端本地配置和地址池分配 VIP
+snat=masquerade
+control_center_url=https://控制中心地址:端口
+control_center_ca_file=/控制中心CA证书的绝对路径
+connection_plan_file=/本地授权策略文件的绝对路径
+其中：
+- control_center_url 填控制中心的 HTTPS 地址，不加 /api/user/vpnConfig，服务端会自动拼接。
+- 如果控制中心证书由系统信任的 CA 签发，可以省略 control_center_ca_file。
+- connection_plan_file 是本机授权策略文件，必须指向实际存在的文件。
+
+------------------------------------
+service=10.10.0.20
+service_port=443
+旧版本固定目标策略
+未配置 connection_plan_file 时，它们用于限定客户端可访问的目标服务，例如 10.10.0.20:443。
+------------------------------------
+resource_provider=control_center。这个模式必须配置 connection_plan_file
+实际授权规则来自该文件和控制中心返回的路由范围的交集
+
+users=... 指向本地认证白名单文件，用于绑定：
+用户名 设备标识 客户端证书指纹
+如果使用 resource_provider=control_center，配置 users= 可以删除
+
+validateCert=false 设为 false 后，跳过 /api/gateway/gm-certificates/authorize 和设备证书绑定校验，继续获取 VPN 配置。TLCP 握手证书验证仍保留。
+
+*** wireguard风格的AllowIPs "allowedIPs": ["192.168.1.0/24"]
+它说明哪些目标地址的流量应该进入隧道，但没有说明：
+- 允许 TCP、UDP 还是 ICMP；
+- 允许访问哪些端口；
+- 是否需要拒绝某个子网或某台主机；
+- 默认拒绝还是默认允许。
+  WireGuard 本身不会因为端口或应用类型限制这个网段内的访问，但最终是否能访问，还取决于路由(网关是否转发)和防火墙
+
+因此，当前实现将控制中心的路由作为地址范围上限，再用本地策略决定协议和端口。例如控制中心返回 192.168.1.0/24，本地只允许 TCP 443，则最终只能访问该网段的 TCP 443。
+
+如果你的控制中心本来就是唯一的权限管理入口，可以改成由它下发完整策略。建议接口明确提供例如：
+{
+  "routes": ["192.168.1.0/24"],
+  "rules": [
+    {
+      "action": "allow",
+      "protocol": "tcp",
+      "cidr": "192.168.1.0/24",
+      "portFrom": 443,
+      "portTo": 443
+    }
+  ]
+}
+这样服务端负责验证、下发和执行控制中心策略，本地不再需要逐条配置业务授权。
+也可以直接把现有 allowedIPs 定义为“允许访问这些网段的全部支持协议和端口”。这能做到完全由控制中心决定
+
+** 回程路由 SNAT
+内网服务器收到 VPN 客户端的请求后，要知道回复的数据该怎么回到客户端。
+
+例如：
+客户端 10.8.0.2 → VPN 网关 → 内网服务器 192.168.1.41
+内网服务器看到请求来自 10.8.0.2，但通常不知道这个地址在 VPN 后面。解决方法有两种：
+
+方案一：配置回程路由
+
+在内网路由器或目标服务器上设置：
+到 10.8.0.0/24 的数据，交给 VPN 网关的内网 IP
+优点是内网服务能看到真实的客户端虚拟 IP，方便审计。需要有权限修改内网路由。
+
+方案二：VPN 网关做 SNAT
+
+网关转发请求时，把来源 10.8.0.2 改成网关自己的内网 IP。内网服务器直接回复网关，网关再自动转回客户端。
+
+优点是一般不用改内网路由；缺点是内网服务器看到的请求来源都是网关，无法直接区分 VPN 客户端。
+
+如果当前主要是先打通访问，SNAT 通常更方便；如果需要内网按客户端 IP 做审计和访问控制，配置回程路由更合适。
+
+** conf
+listen=192.168.1.106
+port=4433
+tun=hvpn0
+gateway=10.2.0.1
+pool_first=10.2.0.2
+pool_last=10.2.0.254
+service=10.10.0.20
+service_port=443
+workers=4
+max_connections=64
+gateway_id=gateway-lab
+state_directory=/root/guomi/gateway/production-server/pki-lab-20260928/state
+users=/root/guomi/gateway/production-server/pki-lab-20260928/users
+ca=/root/guomi/gateway/production-server/pki-lab-20260928/ca.crt
+crl=/root/guomi/gateway/production-server/pki-lab-20260928/ca.crl
+sign_cert=/root/guomi/gateway/production-server/pki-lab-20260928/server_sign.crt
+sign_key=/root/guomi/gateway/production-server/pki-lab-20260928/server_sign.key
+enc_cert=/root/guomi/gateway/production-server/pki-lab-20260928/server_enc.crt
+enc_key=/root/guomi/gateway/production-server/pki-lab-20260928/server_enc.key
+udp_base_port=4444
+udp_advertise=192.168.1.106
+auth_origin=https://192.168.1.218:8433
+auth_ca=/root/guomi/gateway/production-server/pki-lab-20260928/ca.crt
+
+认证代理要求启用 HVPN/3，因此必须配置 udp_base_port。4444 会被 4 个 worker 使用，即 UDP 端口 4444–4447；请确认这些端口空闲且防火墙放行。auth_origin 必须带 https://，证书还要能由 auth_ca 验证，并包含匹配的 IP SAN。
+** 服务端在双向数据路径执行访问控制 ()
+配置规则: rule=allow或deny,协议,目标IPv4或网段,起始端口,结束端口
+执行原则：
+- Deny 优先，没有匹配的 Allow 就拒绝。
+- 控制中心的 allowedIPs 进一步限制目标地址范围。本地允许的 IP 不在该范围内，也不能访问。
+- route= 决定客户端路由覆盖范围，不授予访问权限。
+- 双向按内网远端匹配：客户端请求检查目标 IP/端口，返回流量检查来源 IP/端口。
+修改后提高 policy_version，再通过已有策略管理操作或向服务进程发送 SIGUSR2 加载。当前实现会关闭旧会话，让客户端重连获取新策略；直接修改文件不会立即生效。
+
+当前实现默认拒绝，没有本地 Allow 规则就不会放行。 删除所有 route、rule 会使策略校验或配置转换失败，不会自动切换成“控制中心全权决定”。
+
+如果想让可访问地址范围完全由控制中心决定，本地策略可以配置为：
+policy_version=1
+mode=full
+rule=allow,any,0.0.0.0/0,0,0
+不写 route=。这里本地允许全部 IPv4 地址、协议和端口，再由控制中心的 allowedIPs 收窄范围。
+
+
+逐包检查策略
+UDP 数据包
+  → 校验 session、认证解密、重放检查
+  → 校验内部源 IP 是否等于该会话 VIP
+  → 检查目标 IP、协议、目标端口
+  → Deny 优先，无 Allow 匹配则丢弃
+  → 允许的原始 IP 报文写入 TUN
+  → Linux 路由、SNAT
+  → 内网
+
+  代码调用链条
+  runtime：收到并解密报文
+  → permitted()
+  → policy::allow()：提取并校验 IP、协议、端口
+  → plan::permits()：匹配授权规则
+  → 允许：写入 TUN
+    拒绝：丢弃并增加 policy_drops
+
+解析报文，检查 VIP、协议和远端端口	[access.hpp (line 21)] 的 policy::allow()
+匹配 Allow/Deny 规则	[connection_plan.cpp (line 12)] 的 permits()：Deny 优先，未匹配 Allow 返回 false
+客户端 → 内网的检查入口	[runtime.cpp (line 212)]：UDP 解密后调用 permitted()，通过才写入 TUN
+选择当前会话的策略	[runtime.cpp (line 71)]：优先使用该会话从控制中心转换得到的策略
+本地授权与上游路由取交集	[provider.cpp (line 162)]
+生成 nftables SNAT 规则	[server_network.cpp (line 91)]
+** idle time out
+data_idle_timeout_ms=0 默认 60000
+
+* client
+更新service.exe, gm-tunnel.exe
+& "C:\Users\2004l\source\repos\caelispect\deploy\update-service.ps1"
+脚本会停止服务、比较两个文件的 SHA-256，仅覆盖不同文件，然后启动服务。停止或复制失败会中止。
+
+旧版本运行命令
+& .\out\stage2-tongsuo85\Release\caelispect-tlcp-control.exe `
+  --host 192.168.1.106 `
+  --port 4433 `
+  --name gateway.lab `
+  --pki "$PWD\out\pki-lab-20260928" `
+  --user demo-user `
+  --device device1 `
+  --seconds 30
+
+** caelispect-gm-tunnel.exe
+caelispect-gm-tunnel.exe 是国密隧道的辅助程序，由 Caelispect-service 启动。它负责与国密网关建立 TLCP 控制连接、运行 HVPN/3 和 SM4-GCM/UDP 数据通道，并创建、配置和清理 Wintun 网卡及路由。
+它与桌面客户端、服务是配套组件：桌面把连接请求交给服务，服务启动这个程序并转发连接状态。WG 模式仍由原有 WireGuard 流程处理。
+当前实现要求它与服务一起安装在受保护的安装目录；普通用户不需要管理员权限运行它。
+
+被client/service工程都包含了, 两个
+C:\Users\2004l\source\repos\caelispect\out\build\release\client\caelispect-gm-tunnel.exe
+C:\Users\2004l\source\repos\caelispect\out\build\release\service\server\caelispect-gm-tunnel.exe
+** 为啥独立出一个进程，原有的wg隧道好像没有独立一个进程出来
+为了隔离密码库依赖：国密隧道需要 Tongsuo/TLCP，而桌面和现有服务使用普通 OpenSSL。把 GM 隧道放进独立进程，可以避免两套 TLS/SSL 库在同一进程中冲突，也能把 GM 控制连接、UDP 数据通道及其停止清理集中管理。
+WG 看起来没有对应的客户端协议进程，因为 WG 的协议栈和网卡管理已经整合在现有客户端服务流程里；Windows 上仍可能有 WireGuard 隧道服务负责驱动和网卡操作，只是它不是一个单独的 Caelispect WG 辅助程序。
+代价是 GM 多了服务、辅助程序和 IPC 之间的生命周期协调，所以必须按“停止旧后端、确认清理、启动新后端”切换。
+
+目前实现只把 gm-direct 接入了 service；原 gm 认证代理模式还需要接入这个统一入口。如果要求认证代理与数据隧道共用同一条 TLCP 会话，则还需把认证代理连接一起迁到服务辅助进程，不能在登录后另建连接冒充原会话。
+** 启动
+┌──────────────────────────────────────────────────────────────────┐
+│  Caelispect.exe  (client, 普通用户态)                              │
+│                                                                  │
+│  portalController.cpp                                            │
+│    └─ m_gmTunnel: GmServiceClient                                │
+│         (只做 IPC，不启动任何子进程)                                │
+│         socket_.connectToServer("Caelispect-service")             │
+└─────────────────────── IPC 本地管道 ────────────────────────────┘
+                            │ StartResources(config + origin + token)
+                            ▼
+┌──────────────────────────────────────────────────────────────────┐
+│  Caelispect-service.exe  (service, SYSTEM 权限)                   │
+│                                                                  │
+│  gmTunnelService.cpp                                             │
+│    └─ process_: GmTunnelProcess                                   │
+│         ↑ 代码在 client/portal/gmTunnelProcess.cpp                 │
+│         ↑ 被 service 用相对路径 #include "../../client/portal/"  │
+│                                                                  │
+│  process_.start(...)                                             │
+│    └─ process_.setProgram(".../caelispect-gm-tunnel.exe")         │
+│    └─ process_.setArguments(args)                                │
+│    └─ process_.start()        ← QProcess 真正 fork/CreateProcess │
+└─────────────────────── QProcess ────────────────────────────────┘
+                            │ args: --ipc --nonce --host --port --pki ...
+                            ▼
+┌──────────────────────────────────────────────────────────────────┐
+│  caelispect-gm-tunnel.exe  (helper, 降权后运行)                    │
+│                                                                  │
+│  入口: client/tlcp/tunnelMain.cpp                                │
+│    建 Wintun 网卡   ← 唯一有能力建 tap/tun 设备的进程              │
+│    跑 TLCP 双向证书连接                                           │
+│    HVPN/3 协议栈 (TlcpVpnBackend)                                │
+│      ├─ ControlMachine  控制面                                    │
+│      ├─ DataChannel      数据通道 (UDP Exporter / Stream)          │
+│      └─ DataPlane        SM4-GCM UDP 加解密/收包策略              │
+│    Route install / rollback                                       │
+│    通过 QLocalSocket 跟父 GmTunnelProcess 交互                      │
+└──────────────────────────────────────────────────────────────────┘
+
+`GmTunnelService` 持有`GmTunnelProcess`
+client/portal/gmTunnelProcess.h / .cpp     ← GmTunnelProcess 的定义和实现
+       ↑ 被相对路径 #include "../../client/portal/gmTunnelProcess.h"
+Service 代码复用了 client 目录下的 Process 类 ——因为这套「起 helper、建 QLocalServer、发 Hello/Token/Stop、收 Status/Cleanup」逻辑两边都需要，所以只写一份
+因为 Process 这套逻辑 client 也需要 ——非 service 场景下（比如之前说过的独立 client 测试、或者`gm-direct` 不走 service 的调试场景），client 进程可以直接 new 一个`GmTunnelProcess` 来起 helper。这时 Process 的父对象就是 client 的 Controller，而不是 Service。
+
+                  角色 对谁说话             握什么资源
+`GmTunnelService` 经理 只跟 client 说话     SYSTEM 权限、journal 文件、Barrier 仲裁权
+`GmTunnelProcess` 领班 只跟 helper 进程说话  QProcess 句柄、QLocalServer、Watchdog 定时器
+
+GmTunnelService                                         GmTunnelProcess
+─────────────────                                       ───────────────
+process_.start(config,origin,...,token,dataTransport)   → 拼 args + QProcess.start()
+process_.notifyNetworkEvent(resume)                     → tunnelipc::send(Resume/NetworkHint)
+bool ok = process_.stop()                                → tunnelipc::send(Stop)
+                                                          → waitForFinished(1500)
+                                                          → 等 helper 回 Cleanup
+                                                          → 返回 cleanupConfirmed_
+
+process_.onReport = [this](Report r){                    ← Process 主动回调
+    gmservice::send(*owner_, Report, encode(r))            Service 再转发给 client
+}
+* 客户端输出码
+3：HVPN/2 协商
+4：身份认证
+7：READY 已发送，等待服务端激活
+8：ACTIVE，连接、双向 TLCP、证书校验、身份认证和配置协商全部成功
+9：正常关闭/排空
+10：连接已关闭
+
+* 受保护的目录
+受保护的安装目录”指 Caelispect-service.exe 所在目录及其子目录。服务会解析实际路径，并要求这些文件都落在这个目录下：
+- caelispect-gm-tunnel.exe
+- gm-credentials.json
+- 配置指定的国密证书目录和 6 个凭据文件
+- Windows 的 wintun.dll
+* 未配置本地 gm-credentials.json
+两处检查的是不同进程各自读取的凭据文件：
+- authenticationController.cpp 在桌面进程里读取，用于 gm 认证代理模式。
+- gmTunnelProcess.cpp 在国密隧道辅助进程里读取，用于 gm-direct 隧道。
+两边都检查文件是否能打开、大小是否超过 64 KiB，是因为凭据文件需要分别被各自的进程读取；后者通常不能依赖前者已经检查过。不过当前改造后，gmTunnelProcess.cpp 已由 Caelispect-service 调用，路径指向服务安装目录；认证控制器则仍指向桌面用户配置目录，所以可能需要两份配置。
+如果你只使用“国密隧道（API 直连控制中心）”，认证控制器里的检查未必会执行。可进一步把共同的文件读取和校验提取为函数，但两个调用点仍需分别保留，因为它们属于不同流程、路径和进程权限。
+
+* 流量
+当前“国密隧道（API 直连控制中心）”的统计链路是：
+GM 数据通道计数 → 辅助进程 → Caelispect-service → 桌面流量显示，约每 250ms 更新，已屏蔽 WG 统计对该模式的影响。
+目前统计的是 UDP 数据报字节数，包含协议头、加密开销和保活报文；不包含直连控制中心的 API 流量。
+
+* GM 仍限定 10.10.0.20/32，需要解除协议和配置层限制
+阶段 4.0 新增的多网段/全隧道只是通用配置模型，还没有接入 GM 协议或真实路由安装，因此不会改变当前行为。
+意思是：当前 GM 实现只允许访问测试目标 10.10.0.20，还不能接收任意业务网段或全隧道配置。
+/32 表示只匹配一个 IPv4 地址。例如：
+路由	覆盖范围
+10.10.0.20/32	只有 10.10.0.20
+10.10.0.0/24	一个包含 256 个地址的网段
+0.0.0.0/0	所有 IPv4 地址，即全隧道路由
+
+
+目前有三处限制：
+1. 协议校验：客户端收到服务端配置时，要求路由必须是 10.10.0.20/32，其他值会被拒绝。
+2. 网卡配置：真实网卡配置代码再次检查这个条件，只安装这一条测试路由。
+3. 业务包策略：只允许服务端 POLICY 指定的单个 TCP 地址和端口，例如 10.10.0.20:443。
+因此，即使手工往 Windows 添加 10.10.0.0/24 路由，其他地址的包进入 GM 网卡后，仍可能被数据面策略丢弃。
+“解除限制”就是把这套固定测试配置扩展为服务端授权下发的路由列表和 IPv4 访问策略，并同步修改客户端校验、网卡配置及数据包过滤。不是简单删除校验，也不是允许客户端任意访问。
+
+* 网关旁路
+就是让连接 VPN 服务器本身的流量，始终通过真实网卡发出去。
+例如国密服务器是 192.168.1.106：
+业务流量 → GM 虚拟网卡 → 加密封装
+                          ↓
+发往 192.168.1.106 的加密流量 → Wi-Fi / 有线网卡 → 国密服务器
+开启全隧道后，默认路由会把流量送进 GM 虚拟网卡。如果没有旁路，发给国密服务器的加密包也可能再次进入隧道，造成循环或断连。
+所以客户端需要在安装全隧道路由之前，给国密服务器添加一条更具体的路由：
+到这个服务器的地址，继续走原来的物理网卡和物理网关。
+
+这里需要旁路的包括 TLCP 控制端点和 UDP 数据端点；两者地址可能不同。你要求 API 直连控制中心，因此控制中心地址也需要对应的旁路。
+切换 Wi-Fi、有线或物理网关变化后，要重新计算这些路由；断开时只撤销本程序创建的旁路。
+
+* `CONFIG` 和 `POLICY` 是服务端通过 **TLCP 控制通道**发给客户端的两类二进制消息。
+
+| 消息 | 作用 | 当前示例 |
+|---|---|---|
+| `CONFIG` | 告诉客户端隧道网络如何配置 | 客户端 IP `10.2.0.2`、网关 IP `10.2.0.1`、路由 `10.10.0.20/32`、MTU `1200` |
+| `POLICY` | 告诉客户端允许访问哪些业务 | 允许访问 `10.10.0.20` 的 TCP `443` 端口 |
+
+因此，**有路由不等于有访问权限**。例如路由能把发往 `10.10.0.20` 的流量送入 VPN，但当前策略只允许 TCP/443，其他端口仍被服务端拒绝。
+
+当前交互顺序是：
+
+```text
+认证成功
+  → CONFIG：下发网络配置
+  → POLICY：下发访问规则
+  → DATA_OFFER：下发独立 UDP 数据通道参数
+  → 客户端 READY
+  → UDP 路径验证
+  → 服务端 ACTIVE，开始业务转发
+```
+
+目前它们是简化格式：`CONFIG` 固定 **16 字节**，`POLICY` 固定 **8 字节**，只支持一条 IPv4 路由和一个 TCP 服务端口。多路由、DNS、多条 Allow/Deny 规则还需要双方约定新的扩展协议。
+* todo 后期完善点
+** 路由重复及重叠规则 (4.0完成)
+情况	处理
+完全重复、属性一致	去重
+同一 GM 出口，网段相互包含	合并冗余项
+相同网段但属性冲突	拒绝配置
+与本地直连网段或其他 VPN 冲突	明确报错，由策略决定是否允许
+覆盖国密服务器、控制中心地址	必须先建立物理旁路
+** 扩展 IPv4 策略是把目前“只允许一个 TCP 地址和端口”，扩展成一组访问规则。例如：
+目标	协议／端口	用途
+10.10.0.20/32	TCP 443	业务系统
+10.20.0.0/24	TCP 443、8443	多个内部服务
+10.30.0.53/32	UDP、TCP 53	内部 DNS
+
+路由决定包是否进入隧道，策略决定进入后是否允许通过。客户端和网关都应校验，未授权流量默认拒绝。
+*** 建议阶段 4 支持 多网段分流、隧道内 DNS 都需要它。初期只做明确的 IPv4 网段、TCP/UDP、端口范围和默认拒绝即可，不必立即加入进程、域名或复杂规则优先级。
+** 在线更新
+VPN 已连接时，服务端通过现有 TLCP 控制通道下发新配置，客户端无需断开登录便应用变化。例如：
+- 管理员撤销某个业务系统的访问权限。
+- 增加允许访问的网段。
+- 更换内部 DNS 地址。
+这需要处理配置版本、应用确认和失败恢复。尤其是撤权：如果客户端无法应用新的限制，不能继续沿用旧权限，应停止业务或断开会话。
+建议分两步：
+1. **先支持连接时的扩展策略。**策略变化时由服务端要求重建会话，重新获取完整配置。
+2. **后续实现在线更新。**初期使用带版本号的完整配置快照，避免增量更新带来的状态不一致。
+因此，4.0 应预留并明确更新语义；第一批实现可以先用“策略变化 → 重建会话”，不必马上做不断线更新。
+
+* nftables 是 Linux 内置的防火墙和网络流量管理框架，常用来配置过滤、转发和地址转换（NAT）。
+这里的 masquerade 是一种动态 SNAT：客户端访问内网时，服务端把数据包的源地址改成自己的出口地址。这样内网设备回包时会发回 VPN 服务端，不需要单独配置到客户端虚拟 IP 的回程路由。
+服务端实现使用 nftables 建立一条只匹配 VPN TUN 转发流量的规则；需要预先安装 nftables，并允许服务进程配置网络规则。
+apt install nftables
+* 缺少 connection_plan_file
+{"event":"config_invalid","code":1,"gateway":"unconfigured","pid":882100}
+要在conf配置
+"connection_plan_file=$PWD/pki-lab-20260928/authorization.conf"
+* todo
+** Client
+*** 本地 IPC 客户端鉴权	authorizeLocalClient() 首行直接 return true，后面的已安装客户端路径校验不会执行。桌面对服务端的 UID 校验仍然有效，缺失的是反方向的校验
+*** 客户端端口限制
+**端口限制是内网资源的访问权限，应由网关在转发前强制检查。** 客户端可以提前拦截，但只在客户端执行，就等于让发起访问的一方负责执行自己的权限。
+
+比如某个用户可以访问 `192.168.1.218:22`。只要 `192.168.1.218` 在隧道路由里，发往同一 IP 的 `443` 流量也会被系统送到隧道接口。如果客户端版本过旧、规则没加载成功，或者客户端被修改，`443` 的包就可能被发进隧道。**这个包来自已认证的会话，只说明网关知道是谁发的，并不能证明该用户有权访问 `443`。** 如果网关只查 IP，就可能照常转发。
+
+网关解密后能同时看到**会话身份、目标 IP、协议和目标端口**，可以在流量进入内网前做最终判断。对这个例子，网关按该用户的规则放行 TCP `22`、丢弃 TCP `443`，客户端是否正确加载策略都不会改变结果。
+
+所以两边可以用同一份规则。**客户端提前丢包，减少无效流量；网关兜住授权边界。**
+
+** 证书验证,清理
+比如证书里的目录被误删了，但是current.json还在就会报： 证书库的当前版本配置无效
+存在残留的旧版本目录
+新证书已保存，但旧证书版本清理失败，请检查证书库权限
+工作区里发现了一个残留的旧版本目录，当前账号对它有完全控制权限。 该目录已经为空，同一证书库的 current.json 已指向另一个版本。这些现象和“新证书已保存、旧目录未清掉”一致，
+当前代码把新证书安装和旧版本清理当作同一个成功条件。即使新证书已通过校验、写入磁盘，`current.json` 也已切到新版本，只要旧目录删除失败，安装函数仍返回失败。门户收到这个结果后就不会启动国密隧道
+** 证书过期处理
+** 返回到登录页面 验证码加载失败，重新spa后可以了，可能因为SPA 对 8443 的网络放行失效了
+** DONE 客户端维护多个控制中心的证书
+** 可开关的 debug 日志
+使用 Qt 的 **`QLoggingCategory` 分类日志**：把详细诊断改为 Debug，默认关闭，需要排查时按分类开启。
+如定义一个国密诊断分类：
+
+```cpp
+// gmLogging.h
+#pragma once
+#include <QLoggingCategory>
+Q_DECLARE_LOGGING_CATEGORY(gmDiagnostic)
+```
+
+```cpp
+// gmLogging.cpp，需要加入对应构建目标
+#include "gmLogging.h"
+Q_LOGGING_CATEGORY(gmDiagnostic, "caelispect.gm.diagnostic", QtInfoMsg)
+```
+
+将详细日志从：
+
+```cpp
+qInfo() << "[GM-DIAG][PHASE]" << ...;
+```
+
+改为：
+
+```cpp
+qCDebug(gmDiagnostic) << "[GM-DIAG][PHASE]" << ...;
+```
+
+`QtInfoMsg` 让这个分类默认关闭 Debug。`qCDebug` 被关闭时，也不会执行后面的日志参数表达式，开销很低。
+
+排查时，在 PowerShell 中开启后启动客户端：
+
+```powershell
+$env:QT_LOGGING_RULES = 'caelispect.gm.diagnostic.debug=true'
+& '安装目录\Caelispect.exe'
+```
+
+这里需要特别注意：**客户端、Windows 服务、TLCP helper 是不同进程**。从终端启动客户端设置的环境变量，不会自动传给已经运行的服务及其 helper。要完整控制这些日志，需要分别为相关进程配置规则，或者增加一个由服务读取、传递给 helper 的诊断开关。
+
+本工程适合这样划分：
+
+| 日志 | 建议级别 |
+|---|---|
+| DNS 耗时、详细阶段切换、IPC 中间报告 | 可关闭的 Debug |
+| 连接开始、连接成功及总耗时 | Info |
+| 超时、失败、异常重试、清理失败 | Warning／Critical |
+
+另外要确认现有自定义日志处理器会保存 `QtDebugMsg`，以及构建未定义 `QT_NO_DEBUG_OUTPUT`，否则开启规则也看不到 Debug 日志。
+
+** authorizeLocalClient 目前直接return true, 为调试方便
+** server
+codec.cpp: remove the lengthy checks
++            for(std::size_t i=8;i<url_length;++i) {
++                auto c=url[i];
++                if(!((c>='a'&&c<='z') || (c>='A'&&c<='Z') || (c>='0'&&c<='9') || c=='.' || c=='-' || c==':')) return fail(Errc::bad_payload);
++            }
+
+** verify_control_center_ca_file=false
+默认 false，跳过自签名证书、证书链和主机名校验，并忽略 CA 文件。设为 true 恢复严格校验。
+日志会显示 trust=verification_disabled
+
+** skip_dns=true
+启用后，忽略控制中心返回的 DNS，不下发 DNS，也不要求客户端声明 cap_dns
+** 国密网关地址 要在spa之后返回
+当前debug 是通过localmock,代码里直接设置
+        profile={{"serverName","gateway.lab"},{"allowedHosts",QJsonArray{"192.168.1.106"}},
+            {"pkiDirectory",root.absoluteFilePath("out/pki-lab-20260928")},
+            {"wintunLibrary",root.absoluteFilePath("out/build/wg-vs/service/server/Debug/wintun.dll")}};
+release 是读取 gm-credentials.json
+** dns
+已定义 DNS 能力位，但当前没有对服务端声明支持。
+在 [planCodec.h (line 5)](C:/Users/2004l/source/repos/caelispect/client/tlcp/planCodec.h:5) 中：
+Dns = 0x0008;             // 对应服务端 cap_dns
+Supported = Base;        // 当前实际声明 0x0007
+因此当前协商只声明 TCP、UDP、ICMP，不包含 cap_dns。客户端可以解析 DNS 配置，但 DNS 安装及防泄漏尚未完成；服务端配置要求 DNS 能力时，连接会明确失败，不会忽略 DNS 后继续连接。
+
+服务端要求：配置包含 DNS 时，客户端协商必须声明支持 cap_dns=0x0008；Full 模式还需 cap_full=0x0010。
+
+
+具体因模块而异：
+- 登录认证请求：如果请求指向当前网关，并且错误包含自签名证书，且所有错误都属于“自签名”或“主机名不匹配”，就调用 ignoreSslErrors() 继续请求。其他证书错误仍会导致失败。见 [authenticationController.cpp (line 2409)](C:/Users/2004l/source/repos/caelispect/client/authentication/src/authenticationController.cpp:2409)。
+- 主界面网关请求和终端采集请求：只要错误全部属于“自签名证书、自签名证书链、主机名不匹配”，就会忽略这些错误；这里即使只有主机名不匹配也会放行。见 [portalController.cpp (line 2405)](C:/Users/2004l/source/repos/caelispect/client/portal/portalController.cpp:2405) 和 [environmentCollectionController.cpp (line 544)](C:/Users/2004l/source/repos/caelispect/client/environment/environmentCollectionController.cpp:544)。
+- 更新请求：针对符合网关地址条件的请求，允许自签名及主机名不匹配错误。见 [updateController.cpp (line 275)](C:/Users/2004l/source/repos/caelispect/client/core/controllers/updateController.cpp:275)。
+
+* cert
+demo-user device1 26d39625d37d327e5638cfd56e8ed4d10c710e850213e4897ee22dee89bfe8e3
+是在control.cpp:begin 提交的 user/device
+双向 TLCP 握手
+→ NEGOTIATE / NEGOTIATED
+→ AUTHENTICATE("demo-user", "device1")
+→ 服务端检查 user/device 与握手证书指纹的绑定
+→ AUTHENTICATED
+
+begin 在 tlcpBackend 调用
+tlcpBackend 在 tunnelMain 创建
+tunnelMain 传递option 给 tlcpBackend, option 包含了user/device(hard coded)
+    options.user=args.value("user").toUtf8();options.device=args.value("device").toUtf8();
+
+
+* renew cert
+renew之后 将新的 client_sign.crt、`client_enc.crt`、`ca.crl` 同步到客户端，再启动服务。
+renew-lab-pki.sh 和重新运行generate-test-pki.sh有啥区别
+区别在于：**续签保留原身份和信任关系，重新生成会创建一套全新的 PKI。**
+
+| 项目 | `renew-lab-pki.sh` | `generate-test-pki.sh` |
+|---|---|---|
+| CA | 沿用原 CA | 创建新 CA 和 CA 私钥 |
+| 服务端、客户端私钥 | 沿用 | 全部重新生成 |
+| 证书 | 同一 CA 重新签发 | 新 CA 签发 |
+| 吊销记录 | 保留原数据库和记录 | 新建数据库 |
+| 用户绑定 | 更新已有证书指纹绑定 | 生成新的测试用户绑定 |
+| 目录 | 更新当前目录，先备份 | 创建新目录，拒绝覆盖已有目录 |
+| 客户端更新 | 两张客户端证书和 CRL | 新 CA、双证书、双私钥及 CRL |
+
+你目前只是证书到期，适合续签。
+
+如果整个环境都是一次性测试、允许所有客户端重新配置，重新运行 `generate-test-pki.sh` 也可以，但要用**新目录**，并将服务端和客户端一起切换到新 PKI。

@@ -1,0 +1,102 @@
+* 隧道state
+void GmServiceClient::receive() 有打印state
+
+状态枚举定义：[tunnelBackend.h ]
+enum class State {
+    Idle,          // 0
+    Starting,      // 1
+    Active,        // 2
+    Reconnecting,  // 3
+    Stopping,      // 4
+    Failed         // 5
+};
+
+IPC 报告字段声明：[tunnelIpc.h ]
+struct Report {
+    quint8 state=0;
+    // ...
+};
+
+枚举转为 IPC 数字：[tunnelMain.cpp
+r.state = quint8(report.state);
+
+* server
+** reason
+defined in machine.hpp
+
+logout 或 connection_closed 日志
+"reason":6 表示 transport：传输连接异常导致会话关闭，例如连接断开或读写失败
+
+enum class CloseReason : std::uint16_t {
+    normal=1, protocol=2, authentication=3, timeout=4,
+    admin=5, transport=6, reauthenticate=7, resource=8
+};
+** error_code
+defined in common/result.hpp
+enum class Errc : std::uint16_t {
+invalid_argument	1	0x0001
+truncated	2	0x0002
+oversized	3	0x0003
+bad_magic	4	0x0004
+bad_version	5	0x0005
+unknown_type	6	0x0006
+bad_header	7	0x0007
+bad_payload	8	0x0008
+invalid_session	9	0x0009
+invalid_sequence	10	0x000A
+duplicate	11	0x000B
+too_old	12	0x000C
+sequence_exhausted	13	0x000D
+invalid_state	14	0x000E
+timeout	15	0x000F
+authentication	16	0x0010
+resource_exhausted	17	0x0011
+would_read	18	0x0012
+would_write	19	0x0013
+interrupted	20	0x0014
+closed	21	0x0015
+system	22	0x0016
+crypto	23	0x0017
+unsupported	24	0x0018
+internal	25	0x0019
+常见对应值：`15=timeout`、`16=authentication`、17=resource_exhausted、`21=closed`、`22=system`、`23=crypto`。
+
+* code:15 是 timeout（超时），与之前的资源错误不同。
+按当前源码，启动阶段重点排查：
+- TUN 路由清理／地址操作：等待内核 Netlink 响应，超时为 1 秒。
+- SNAT 规则初始化：执行 nft，超时为 2 秒。
+仅凭这一行还不能确定具体位置，`gateway:"unconfigured"` 也不是根因。
+
+请先提供这几个配置项和完整启动输出：
+grep -E '^(resource_provider|resource_mode|snat|tun|redis_socket|state_directory)=' \
+  /root/guomi/gateway/production-server/pki-lab-20260928/server.conf
+同时说明：运行命令后大约几秒出现错误？ 约 1 秒更偏向 Netlink，约 2 秒更偏向 nft；这只是定位线索，尚未确认。
+* `code:17` 对应 **`resource_exhausted`（资源不可用）**。按当前源码，启动时最值得检查的是 **`state_directory`**：
+- 目录不存在。
+- 目录属主不是启动用户（你当前是 root）。
+- 目录权限不是仅属主可访问，例如 `0755` 会被拒绝。
+- 另一个服务端实例已持有目录内的 `owner.lock`。
+
+这条日志**不能证明是 Exporter 问题**；`gateway:"unconfigured"` 只是错误日志函数的默认参数。
+
+我连接 SSH 超时，暂时无法确认远端是哪一种情况。请在 Ubuntu 执行：
+
+```bash
+cfg=/root/guomi/gateway/production-server/pki-lab-20260928/server.conf
+state=$(sed -n 's/^state_directory=//p' "$cfg" | tr -d '\r')
+
+printf 'state_directory=%s\n' "$state"
+stat -c '%U:%G %a %n' "$state"
+pgrep -a hvpn-server
+lslocks -o PID,COMMAND,PATH | grep -F "$state/owner.lock"
+```
+
+如果目录不存在，或确定它属于当前 root 启动的实例且没有其他实例占用，可修复：
+
+```bash
+mkdir -p -- "$state"
+chown root:root -- "$state"
+chmod 0700 -- "$state"
+```
+
+**不要删除 `owner.lock` 来绕过占用检查。** 把上述检查输出发来，就能进一步确定原因。

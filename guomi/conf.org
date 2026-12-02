@@ -1,0 +1,85 @@
+
+* conf
+control_center_url 会从配置读取，但会被用客户端传所覆盖
+port=4433	port=4433	VPN 服务端 TLCP 控制通道监听端口，客户端连接这里
+control_center_ca_file 控制中心CA证书的绝对路径,
+verify_control_center_ca_file=false（当前默认）	不验证控制中心证书链和主机名，忽略 CA 文件
+        true，配置了 CA 文件	使用该文件验证证书链，同时验证域名或 IP
+        true，未配置 CA 文件	使用系统信任库，同时验证域名或 IP
+    这个 CA 配置只用于服务端访问控制中心的 HTTPS，不影响客户端与 VPN 服务端之间的 TLCP 证书校验
+
+
+
+resource_provider=local  或者=control_center
+** state_directory 指定服务端的本地状态目录
+state_directory 是可写运行状态目录，放 /var/lib/hvpn；证书和私钥放 /etc/hvpn/pki。
+owner.lock	独占锁，防止两个服务进程同时使用同一状态目录
+leases.bin、`leases.tmp`	自管理地址池的租约记录
+audit.log、`audit.previous`	审计日志及轮转文件
+management.sock	本机管理接口的 Unix socket
+
+
+即使 VIP 完全由控制中心分配，这个配置仍然需要，因为进程锁、审计和管理接口还在使用它；控制中心模式下不会用这里的文件决定 VIP。
+
+目录要求：绝对路径、提前存在、归运行服务的用户所有，权限不能开放给组或其他用户，通常设为 0700。使用项目提供的 systemd 单元时，`StateDirectory=hvpn` 会创建 /var/lib/hvpn 并设置权限。
+
+另外，当前重启逻辑会清空旧租约占用记录重新开始，不会从该目录恢复在线会话、密钥或重放窗口。
+
+** udp_base_port
+`udp_base_port` 是**UDP 数据通道的起始监听端口**。目前每个 worker 独立监听一个 UDP 端口：
+
+udp_base_port=4444
+workers=4
+
+实际监听 `4444、4445、4446、4447`，计算方式：
+
+监听端口 = udp_base_port + worker_id
+
+客户端通过 TLCP 控制连接获取所属 worker 的 UDP 端点，再向该端点发送加密数据包。
+
+相关配置区别：
+
+| 配置 | 用途 |
+|---|---|
+| `udp_listen` | 本机 UDP 监听 IP，默认使用 `listen` |
+| `udp_base_port` | 本机 UDP 起始监听端口 |
+| `udp_advertise` | 下发给客户端的 UDP IP，默认使用 `udp_listen` |
+| `udp_advertise_port` | 下发端口的起始值，默认等于 `udp_base_port`，同样加 worker 编号 |
+
+普通直连部署只需设置 `udp_base_port`；存在 NAT 端口映射时，可以单独设置对外地址和端口。防火墙需要放行整个 worker 端口范围。
+
+**设为 `0` 或不配置时，不创建 UDP 数据监听，客户端选择 UDP 通道也无法建立会话。** TLCP 数据通道使用另外的配置。
+
+** legacy
+gateway=10.2.0.1
+pool_first=10.2.0.2
+pool_last=10.2.0.254
+控制中心分配隧道资源的方式，这三个配置应删除。
+使用 resource_provider=control_center 时：
+- 客户端 VIP 来自控制中心返回的 interface.address。
+- 网关虚拟 IP 根据 VIP 推导，例如 10.8.0.2 → 10.8.0.1。
+- 不使用本地地址池。
+- 如果仍配置 gateway、`pool_first`、`pool_last`，当前配置校验会直接报错，不会忽略。
+它们仅在保留的 resource_provider=local 自管理模式下仍然有效。
+
+启用 connection_plan_file 后，授权由其中的规则决定, 这些参数没用
+service=10.10.0.20
+service_port=443	旧版固定授权策略中，允许访问的内网服务 TCP 端口，配合 service=10.10.0.20 表示允许访问 10.10.0.20:443
+
+
+** connection-plan.conf
+# 策略版本号，不是协议版本。修改策略后递增，用于客户端确认应用的是哪个版本
+policy_version=1
+mode=full
+#mode=split
+rule=allow,any,0.0.0.0/0,0,0
+
+控制中心模式，单改 connection-plan.conf 的 mode=full 不一定会变成全局模式
+resource_provider=local	全局分流由本地 connection-plan.conf 的 mode决定
+resource_provider=control_center	全局分流由控制中心返回的 peer.allowedIPs 决定
+
+全局路由
+0.0.0.0/0
+或者
+0.0.0.0/1
+128.0.0.0/1

@@ -1,0 +1,437 @@
+* tongsuo
+** 启动程序无法找到静态库
+
+./build-debug/hvpn-server --config "$PWD/pki-lab-20260928/server.conf"
+    ./build-debug/hvpn-server: /lib/x86_64-linux-gnu/libssl.so.3: version `OPENSSL_3.5.0' not found (required by ./build-debug/hvpn-server)
+
+
+readelf -d build-debug/hvpn-server | grep -E 'NEEDED|RPATH|RUNPATH'
+
+ 0x0000000000000001 (NEEDED)             Shared library: [libssl.so.3]
+ 0x0000000000000001 (NEEDED)             Shared library: [libcrypto.so.3]
+ 0x0000000000000001 (NEEDED)             Shared library: [libcurl-gnutls.so.4]
+ 0x0000000000000001 (NEEDED)             Shared library: [libjson-c.so.5]
+ 0x0000000000000001 (NEEDED)             Shared library: [libstdc++.so.6]
+ 0x0000000000000001 (NEEDED)             Shared library: [libm.so.6]
+ 0x0000000000000001 (NEEDED)             Shared library: [libgcc_s.so.1]
+ 0x0000000000000001 (NEEDED)             Shared library: [libc.so.6]
+ 0x000000000000001d (RUNPATH)            Library runpath: [/opt/tongsuo/lib64:]
+
+ RPATH/RUNPATH：链接时写进程序的库搜索目录
+
+ 发现/opt/tongsuo/lib64目录被删除了,所以无法找到静态库
+
+ 可以指定LD_LIBRARY_PATH 来启动
+ LD_LIBRARY_PATH=/root/guomi/gateway/tongsuo-exporter-stage1-src \
+./build-debug/hvpn-server --config /root/guomi/gateway/production-server/pki-lab-20260928/server.conf
+
+
+** 可以不运行 通过 ldd 检测检测是否有静态库缺失
+ldd build-debug/hvpn-server
+    build-debug/hvpn-server: /lib/x86_64-linux-gnu/libssl.so.3: version `OPENSSL_3.5.0' not found (required by build-debug/hvpn-server)
+
+指定PATH
+LD_LIBRARY_PATH=/usr/local/tongsuo/lib64 ldd build-debug/hvpn-server
+    没报错
+** check version
+    /usr/local/tongsuo/bin/openssl version -a
+* compile env
+**CMake 负责组织构建，还需要 C++ 编译器、Make/Ninja 和依赖库。**刚检查了 `192.168.1.106`，主要工具已经具备：
+
+| 工具或依赖 | 项目要求 | 当前情况 |
+|---|---|---|
+| CMake | ≥ 3.20 | 3.28.3 |
+| GCC / G++ | 支持 C++17 | G++ 13.3.0 |
+| Make 或 Ninja | 二选一 | 都已安装 |
+| pkg-config | 查找依赖库 | 已安装 |
+| Tongsuo | TLCP、SM2/SM3/SM4；UDP 需要可用的 TLCP Exporter | 两套目录都在 |
+| libcurl 开发文件 | ≥ 7.85 | pkg-config 检测到 8.5.0 |
+| json-c 开发文件 | ≥ 0.15 | 0.17 |
+| Clang | sanitizer、fuzz 测试使用 | 已安装 |
+
+普通 Debug 编译可以使用：
+
+```bash
+cd /root/guomi/gateway/production-server
+
+cmake -S . -B build-debug \
+  -DCMAKE_BUILD_TYPE=Debug \
+  -DCMAKE_CXX_COMPILER=g++ \
+  -DTONGSUO_ROOT=/opt/tongsuo
+
+cmake --build build-debug --target hvpn-server -j4
+```
+
+生成文件：
+
+```text
+build-debug/hvpn-server
+```
+
+**注意铜锁的运行时选择：**上述配置使用 `/opt/tongsuo` 编译。按照此前确认的环境，运行 UDP Exporter 功能时，需要加载修补后的库：
+
+```bash
+LD_LIBRARY_PATH=/root/guomi/gateway/tongsuo-exporter-stage1-src \
+  ./build-debug/hvpn-server --config /你的配置文件路径/server.conf
+```
+
+`Python3、iproute2、nftables` 用于测试或运行网络功能，不是 C++ 编译器依赖。编译服务端也不要求安装 Redis 服务；Redis 只在对应部署和集成测试中需要。
+
+
+* compile release
+** compile tongsuo(手动)
+cd /root/guomi/gateway/tongsuo-exporter-stage1-src
+./config --prefix=/usr/local/tongsuo enable-ntls
+make
+make install
+
+** build release
+cmake -S . -B build-release \
+  -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+  -DCMAKE_CXX_COMPILER=clang++ \
+  -DTONGSUO_ROOT=/usr/local/tongsuo \
+  -DHVPN_BUILD_LINUX=ON \
+  -DBUILD_TESTING=ON \
+  -DHVPN_SANITIZERS=OFF \
+  -DHVPN_TSAN=OFF \
+  -DHVPN_FUZZ=OFF \
+  -DHVPN_TEST_PKI=/root/guomi/gateway/production-server/pki-lab-20260928 \
+  -DCMAKE_INSTALL_PREFIX=/usr/local
+
+cmake --build build-release -j "$(nproc)"
+  -DCMAKE_INSTALL_PREFIX=/usr/local 没指定的话，默认也是/usr/local
+
+** 如果铜锁库就在源码目录根部
+cmake -S . -B build-release \
+  -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+  -DCMAKE_CXX_COMPILER=clang++ \
+  -DTONGSUO_ROOT=/root/guomi/gateway/tongsuo-exporter-stage1-src \
+  -DTONGSUO_SSL=/root/guomi/gateway/tongsuo-exporter-stage1-src/libssl.so \
+  -DTONGSUO_CRYPTO=/root/guomi/gateway/tongsuo-exporter-stage1-src/libcrypto.so \
+  -DHVPN_BUILD_LINUX=ON \
+  -DBUILD_TESTING=ON \
+  -DHVPN_SANITIZERS=OFF \
+  -DHVPN_TSAN=OFF \
+  -DHVPN_FUZZ=OFF \
+  -DHVPN_TEST_PKI=/root/guomi/gateway/production-server/pki-lab-20260928 \
+  -DCMAKE_INSTALL_PREFIX=/usr/local
+* deps on deploy host
+不是每个包都是服务端程序本身必需，有些是部署脚本和系统管理工具。
+
+| 包 | 用途 | 是否需要 |
+|---|---|---|
+| `ca-certificates` | 控制中心 HTTPS 的系统 CA 信任库 | 开启证书验证且使用系统信任库时需要；指定私有 CA 时可不依赖它 |
+| `libcurl4t64` | 向控制中心发起 HTTPS 请求 | 当前构建动态链接，运行需要 |
+| `libjson-c5` | 解析控制中心返回的 JSON | 当前构建动态链接，运行需要 |
+| `python3` | 脚本用它校验 `--gateway-cidr` 的 IPv4 格式 | **控制中心模式不传该参数时用不到**，服务端本身不依赖它 |
+| `iproute2` | 提供 `ip`，创建 TUN、设置 MTU、启用接口 | 当前 TUN 脚本需要 |
+| `nftables` | 提供 `nft`，服务端配置 SNAT masquerade | 开启 `snat=masquerade` 时需要 |
+| `util-linux` | 提供 `runuser`，启动前切换到 `hvpn` 用户校验配置 | 当前部署脚本的 `start` 需要 |
+| `kmod` | 提供 `modprobe tun`，加载 TUN 内核模块 | 当前脚本调用它；模块已加载或内核内建时可省掉该步骤 |
+| `systemd` | 管理 TUN 和 VPN 服务 | 当前服务部署方案需要，Ubuntu 服务器通常已有 |
+
+**当前列表把“程序运行依赖”和“部署工具依赖”都列进去了。** 比较明确可以精简的是 `python3`：它仅用于校验一个可选参数。`kmod` 也可以改成检测 `/dev/net/tun`，确有需要时再加载模块。
+
+** 离线
+mkdir -p offline-debs
+
+docker run --rm \
+  -v "$PWD/offline-debs:/debs" \
+  ubuntu:24.04 bash -ec '
+    apt-get update
+    apt-get --download-only -y --no-install-recommends install \
+      ca-certificates libcurl4t64 libjson-c5 \
+      iproute2 nftables util-linux kmod
+    cp /var/cache/apt/archives/*.deb /debs/
+  '
+ offline-debs/ 和 HVPN 发布包一起复制到离线机器，在离线机器执行：
+sudo apt-get --no-download install ./offline-debs/*.deb
+--no-download 禁止联网下载；如果缺依赖，会直接报错。
+
+当前部署脚本的 all 会执行联网的 deps，离线机器先不要用 all。 安装完上述依赖后，分别执行：
+sudo bash deploy-ubuntu.sh prepare
+
+sudo bash deploy-ubuntu.sh install \
+  --pki-dir /var/lib/ztrust/gm-certificates/current \
+  --listen 192.168.1.144 \
+  --gateway-id vpnserver
+配置完成后再启动：
+sudo bash deploy-ubuntu.sh start
+
+* 打包(正式)
+# 安装编译、测试所需的依赖，例如编译器、CMake、Git、开发库等
+sudo bash tools/package-ubuntu.sh deps
+# 下载固定版本铜锁、应用补丁，使用 2 个并行任务编译，运行测试后安装到 /usr/local/tongsuo，供后续编译服务端使用
+sudo bash tools/package-ubuntu.sh tongsuo --jobs 2
+
+# 打包
+sudo bash tools/package-ubuntu.sh package \
+  --jobs 2 \
+  --test-pki /root/guomi/gateway/production-server/pki-lab-20260928
+
+`package-ubuntu.sh` 生成的 二进制发布包 .tar.gz 中有：
+- 铜锁共享库：`libssl.so*`、`libcrypto.so*` 及相关动态模块。
+- 铜锁 openssl 工具。
+部署后安装到 /usr/local/tongsuo，运行机器无需重新编译铜锁。
+* 部署过程
+复制安装包到目标机器, 解压后执行
+sudo bash deploy-vpn.sh all 包含：deps, prepare, install
+sudo bash deploy-vpn.sh deps
+sudo bash deploy-vpn.sh prepare --tun hvpn0 --mtu 1400
+
+
+sudo bash deploy-hvpn.sh all \
+  --pki-dir /var/lib/ztrust/gm-certificates/current \
+  --listen 192.168.1.144 \
+  --gateway-id "ztrust GM Gateway"
+可选参数
+--tun hvpn0     默认 hvpn0
+--mtu 1400      默认 1400
+- 启动
+sudo bash deploy-hvpn.sh start
+
+systemctl status hvpn-tun.service hvpn.service
+
+** readme
+解压
+执行部署
+sudo bash deploy-hvpn.sh all \
+  --pki-dir /var/lib/ztrust/gm-certificates/current \
+  --listen 192.168.1.144 \
+  --gateway-id "ztrust GM Gateway"
+把ip改为具体服务器的地址
+启动 sudo bash deploy-hvpn.sh start
+
+开放端口(spa放行) tcp: 14433, 4450-4453
+** 替换二进制
+## scp ./build-release/hvpn-server root@192.168.1.144:/usr/local/bin/hvpn-server
+
+scp ./build-release/hvpn-server root@192.168.1.144:/tmp/hvpn-server.new
+
+ssh root@192.168.1.144
+# 检查依赖，不能出现 not found
+# ldd /tmp/hvpn-server.new
+
+# 停服会断开现有 VPN 会话
+systemctl stop hvpn
+cp -a /usr/local/bin/hvpn-server /usr/local/bin/hvpn-server.bak
+install -o root -g root -m 0755 \
+  /tmp/hvpn-server.new /usr/local/bin/hvpn-server
+
+# 使用实际运行用户校验配置
+runuser -u hvpn -- /usr/local/bin/hvpn-server \
+  --check-config /etc/hvpn/server.conf
+systemctl start hvpn.service
+
+systemctl status hvpn.service --no-pager
+
+如果校验或启动失败，回滚：
+systemctl stop hvpn.service
+cp -a /usr/local/bin/hvpn-server.bak /usr/local/bin/hvpn-server
+systemctl start hvpn.service
+
+** 准备server.conf 和证书
+sudo install -o root -g hvpn -m 0640 /home/vpnadmin/gm/pki-lab-20260928/server.conf /etc/hvpn/server.conf
+sudo install -o root -g hvpn -m 0640 /home/vpnadmin/gm/pki-lab-20260928/connection-plan.conf /etc/hvpn/connection-plan.conf
+sudo install -o root -g hvpn -m 0640 /home/vpnadmin/gm/pki-lab-20260928/ca.crt /etc/hvpn/pki/ca.crt
+sudo install -o root -g hvpn -m 0640 /home/vpnadmin/gm/pki-lab-20260928/ca.crl /etc/hvpn/pki/ca.crl
+sudo install -o root -g hvpn -m 0640 /home/vpnadmin/gm/pki-lab-20260928/server_sign.crt /etc/hvpn/pki/server_sign.crt
+sudo install -o root -g hvpn -m 0640 /home/vpnadmin/gm/pki-lab-20260928/server_enc.crt /etc/hvpn/pki/server_enc.crt
+sudo install -o hvpn -g hvpn -m 0600 /home/vpnadmin/gm/pki-lab-20260928/server_sign.key /etc/hvpn/pki/server_sign.key
+sudo install -o hvpn -g hvpn -m 0600 /home/vpnadmin/gm/pki-lab-20260928/server_enc.key /etc/hvpn/pki/server_enc.key
+
+ca.crt
+ca.crl
+server_sign.crt
+server_enc.crt
+server_sign.key
+server_enc.key
+
+server.conf里要注意connection-plan.conf,证书的路径是否正确
+*** 部署到192.168.1.106上成功运行的配置
+listen=192.168.1.115
+port=14433
+tun=hvpn0
+workers=4
+max_connections=64
+gateway_id=gateway-lab
+state_directory=/var/lib/hvpn
+ca=/etc/hvpn/pki/ca.crt
+crl=/etc/hvpn/pki/ca.crl
+sign_cert=/etc/hvpn/pki/server_sign.crt
+sign_key=/etc/hvpn/pki/server_sign.key
+enc_cert=/etc/hvpn/pki/server_enc.crt
+enc_key=/etc/hvpn/pki/server_enc.key
+udp_base_port=4444
+udp_advertise=192.168.1.115
+direct=true
+data_idle_timeout_ms=720000
+resource_provider=control_center
+snat=masquerade
+connection_plan_file=/etc/hvpn/connection-plan.conf
+verify_control_center_ca_file=false
+skip_dns=true
+reauth_interval_ms=0
+mtu=1400
+
+
+** firewall
+sudo ufw status verbose
+
+- sudo ufw allow 14433/tcp
+服务端还会为每个 worker 监听一个 TCP 数据端口：
+data_base_port ～ data_base_port + workers - 1
+先在服务器确认实际配置和监听：
+sudo grep -E '^(data_base_port|data_listen|data_advertise|data_advertise_port|workers)=' /etc/hvpn/server.conf
+sudo ss -tlnp | grep hvpn-server
+例如 data_base_port=4450、`workers=4`，就需要放行：
+sudo ufw allow 4450:4453/tcp
+
+sudo nft 'add element inet ztrust_spa session_tcp4 {
+  192.168.1.18 . 14433 timeout 10m,
+  192.168.1.18 . 4450 timeout 10m,
+  192.168.1.18 . 4451 timeout 10m,
+  192.168.1.18 . 4452 timeout 10m,
+  192.168.1.18 . 4453 timeout 10m
+}'
+
+# 查看
+sudo nft list set inet ztrust_spa session_tcp4
+
+*** 看入站入口、UFW 放行规则和出站入口，保留包计数，能判断 SYN 是否经过放行规则。
+sudo iptables -nvL INPUT --line-numbers
+sudo iptables -nvL ufw-user-input --line-numbers
+sudo iptables -nvL OUTPUT --line-numbers
+这三条都是**只读查看防火墙规则和命中计数**，不会修改配置。
+
+| `-n` | IP、端口直接显示数字，不解析名称 |
+| `-v` | 显示详细信息，包括包数、字节数、接口 |
+| `-L 链名` | 列出指定链的规则 |
+| `--line-numbers` | 显示规则编号，便于定位 |
+
+三条命令分别看：
+
+```bash
+sudo iptables -nvL INPUT --line-numbers
+```
+
+查看**发往服务器本机**的入站规则，例如客户端连接本机 `14433`。这里通常会跳转到 UFW 的其他链。
+
+```bash
+sudo iptables -nvL ufw-user-input --line-numbers
+```
+
+查看 **UFW 用户配置的入站规则**。例如 `ufw allow 14433/tcp` 通常会出现在这里。
+
+```bash
+sudo iptables -nvL OUTPUT --line-numbers
+```
+
+查看**服务器本机发出的报文**所经过的规则，包括主动发起连接和回应客户端。
+
+例如输出：
+
+```text
+num  pkts bytes target prot ... tcp dpt:14433
+33      0     0 ACCEPT tcp  ... tcp dpt:14433
+```
+
+表示第 33 条规则允许目标端口为 `14433` 的 TCP 报文，但计数为 0，说明**自规则计数建立或重置以来，没有报文命中它**。
+
+结合你之前的情况，流量路径是：
+
+```text
+客户端 → SPA 防护链 → INPUT → UFW 用户规则 → 本机服务
+```
+
+SPA 提前丢弃报文，因此后面的 UFW 放行规则计数仍是 0。这三条命令也**看不全所有 nftables 规则**，所以还需要 `nft` 查看 SPA 那一层。
+* uninstall
+# 预览卸载动作
+bash tools/uninstall-ubuntu.sh --dry-run
+
+# 卸载程序和服务，保留配置、证书、状态及 TUN
+sudo bash tools/uninstall-ubuntu.sh
+
+# 同时删除配置、证书、状态和 hvpn0
+sudo bash tools/uninstall-ubuntu.sh --purge --remove-tun --tun hvpn0
+
+sudo bash tools/uninstall-hvpn.sh -all
+等同于 --purge --remove-tun --tun hvpn0，会删除程序、服务、配置、证书、状态和 hvpn0
+
+* service journalctl
+std::fprintf(stderr,"[gm-certificates/authorize] %s\n",authorization.c_str());
+通过 systemd 运行，`stdout` 和 stderr 通常都会被 journald 收集
+
+实时查看：
+sudo journalctl -u hvpn.service -f
+
+查看最近 100 条：
+sudo journalctl -u hvpn.service -n 100 --no-pager
+
+查看最近 10 分钟：
+sudo journalctl -u hvpn.service --since "10 minutes ago" --no-pager
+
+如果是启动失败，同时检查服务状态和 TUN 日志：
+
+sudo systemctl status hvpn.service --no-pager -l
+sudo journalctl -u hvpn-tun.service -n 50 --no-pager
+* upload ftp
+# 上传 dist 中最新的包，默认匿名登录
+bash tools/upload-hvpn.sh
+
+# 指定包和账号，运行时输入密码
+bash tools/upload-hvpn.sh dist/hvpn-xxx.tar.gz --user 用户名
+
+# 仅预览，不上传
+bash tools/upload-hvpn.sh --dry-run
+会先验证本地 SHA256，再上传包和 .sha256 文件。同名远端文件会覆盖。已通过语法检查，尚未实际连接 FTP。
+* xy branch no tests
+**xy分支源码缺少 `tests/CMakeLists.txt`，CMake 会静默跳过原来的测试目录，只注册新增的 `config_diagnostics`。**
+
+我检查到当前顶层 `CMakeLists.txt` 是这样写的：
+
+```cmake
+if(BUILD_TESTING AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/CMakeLists.txt")
+  add_subdirectory(tests)
+endif()
+```
+
+而 `config_diagnostics` 在后面单独注册，不依赖这个文件。因此即使打包脚本传了 `-DBUILD_TESTING=ON`，也会出现你看到的 **1/1 Passed**。这不代表以前那 30 多项测试都通过了。
+
+我确认的是本地当前源码；在 `.106` 的源码目录执行下面两条可核实是否同样缺失：
+
+```bash
+ls -l tests/CMakeLists.txt
+ctest --test-dir build-release -N
+```
+
+正确处理应是：
+
+- 找回与当前代码匹配的测试源码和 `tests/CMakeLists.txt`，再重新配置、编译。
+- 打包流程在缺失测试目录时直接报错，避免仅通过一个配置测试就生成发布包。
+
+**清理构建缓存或修改 `--test-pki` 无法恢复缺失的测试。** 目前我只做了只读检查，没有修改文件。
+* error
+** {"event":"certificates_invalid","code":1005,"gateway":"unconfigured","pid":3417716}
+code:1005 证书信任校验失败（trust）
+server.conf里的证书路径错误
+
+- 检查加载库
+  ldd /usr/local/bin/hvpn-server | grep -E 'libssl|libcrypto'
+- 检查证书
+sudo -u hvpn env \
+  LD_LIBRARY_PATH=/usr/local/tongsuo/lib64:/usr/local/tongsuo/lib \
+  /usr/local/tongsuo/bin/openssl verify \
+  -CAfile /etc/hvpn/pki/ca.crt \
+  -CRLfile /etc/hvpn/pki/ca.crl \
+  -crl_check -purpose sslserver \
+  /etc/hvpn/pki/server_sign.crt \
+  /etc/hvpn/pki/server_enc.crt
+ ---->
+/etc/hvpn/pki/server_sign.crt: OK
+/etc/hvpn/pki/server_enc.crt: OK
+说明两张证书在指定铜锁库后，都通过了 CA、CRL 和服务端用途验证
+
+- check config
+sudo -u hvpn /usr/local/bin/hvpn-server \
+  --check-config /etc/hvpn/server.conf

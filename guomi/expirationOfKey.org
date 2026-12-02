@@ -1,0 +1,80 @@
+* machine.cpp tick 有判断各种timeout
+    if(state_==State::active) {
+        if(policy_.session_lifetime_ms!=0 && now-authenticated_at_>=policy_.session_lifetime_ms) return close(CloseReason::timeout,now,CloseDetail::absolute_expiry);
+        if(now-last_activity_>=60000) return close(CloseReason::timeout,now,CloseDetail::control_idle_timeout);
+        if(data_idle_timeout_ms_ && now-last_data_>=data_idle_timeout_ms_)
+            return close(CloseReason::timeout,now,CloseDetail::data_idle_timeout);
+        if(policy_.reauth_interval_ms!=0 && now-authenticated_at_>=policy_.reauth_interval_ms) return close(CloseReason::reauthenticate,now,CloseDetail::reauthentication_due);
+* 密钥寿命
+Exporter 负责生成密钥材料，密钥寿命由应用代码控制
+10 min expiration
+- in udp_export.cpp
+  validate_offer: udp::u32(p+16)!=600
+  encode_offer: udp::put32(p+16,600);
+
+- [udp_cipher.hpp (line 32)]	570 秒（9 分 30 秒）提前触发换钥
+bool renewal_due(std::uint64_t now) const noexcept { return now<born_ || now-born_>=570000 || next_>=protocol::udp::packet_limit-4096 || replay_.highest()>=protocol::udp::packet_limit-4096; }
+
+- connection tick
+  void Connection::tick(std::uint64_t now) {
+    if(udp && udp->renewal_due(now))
+
+- udp_cipher.cpp满 600000 毫秒后停止加解密
+  Result<std::size_t> UdpCipher::seal(u::Type type,PacketView plain,MutablePacketView out,std::uint64_t now) noexcept {
+if(now<born_ || now-born_>=600000 || next_>u::packet_limit) return fail(Errc::sequence_exhausted);
+
+* session_lifetime_ms 默认是 1小时 can be 0
+
+从认证成功开始计时；到期后服务端关闭会话并停止放行业务数据。即使设置了 reauth_interval_ms=0，绝对会话过期仍然生效。UDP 在线换钥也不会延长这个时间。
+具体判断在：machine.cpp: tick()
+if(now-authenticated_at_>=policy_.session_lifetime_ms) return close(CloseReason::timeout,now,CloseDetail::absolute_expiry);
+
+更适合长期在线的方式是：允许 session_lifetime_ms=0 禁用绝对过期
+
+* data_idle_timeout_ms 默认60s can be 0
+没有 IP 数据流量（PING/PONG 不算）
+
+* reauth_interval_ms 默认30m can be 0
+需要重新认证（注意 reason 不同：`reauthenticate` 而非`timeout` ）
+
+* last_activity_ >= 60000 判断的是控制连接是否空闲
+客户端正常回复心跳就会刷新 last_activity_
+在 ACTIVE 状态下，每隔约 20 秒发送 PING，等待客户端 PONG；成功收到并校验 PONG 后，会刷新控制活动时间
+控制通道没有任何活动时关闭
+
+* heartbeat_timeout (hard coded 10s)
+watches `heartbeat_at_` 只有 收到 PONG 才刷新 PING 发出后，对端 10 秒内必须回 PONG
+端到端心跳往返必须在 10s 内
+"对端真的还活着、真的能收发 PING/PONG"
+
+当前服务端在 ACTIVE 状态下，每隔约 20 秒发送 PING，等待客户端 PONG；成功收到并校验 PONG 后，会刷新控制活动时间。如果发出 PING 后约 10 秒仍没有收到有效 PONG，服务端会按心跳超时关闭连接。是这样吗
+if(waiting_pong_ && now-heartbeat_at_>=10000)
+    close(CloseReason::timeout,now,...,CloseDetail::heartbeat_timeout);
+
+* control_idle_timeout (60s)
+watches `last_activity_` 任何 收到的控制帧都刷新（PING、PONG、key_ready 等） 兜底：防止僵尸会话挂着
+只要控制通道有任何流量就行
+"这个会话是不是僵尸"
+
+`control_idle_timeout` 是 兜底保险 ，防的是这样一种场景：服务端这边因为 bug 没走到发 PING 的逻辑，但客户端一直在发控制帧（比如重传 key_request），`last_activity_` 被刷新着，心跳逻辑没跑起来——此时 60 秒后还是会被强制清理掉。
+但正常情况下，heartbeat_timeout 永远比 control_idle_timeout 先触发 ，因为 10 秒远小于 60 秒。你看到的断连日志应该都是`CloseDetail::heartbeat_timeout` ，而不是`control_idle_timeout` 。
+
+* close reason
+enum class CloseReason:std::uint16_t {
+    normal=1, protocol=2, authentication=3, timeout=4,
+    admin=5, transport=6, reauthenticate=7, resource=8
+};
+
+* close process
+close(CloseReason::timeout, now, CloseDetail::absolute_expiry)
+    │
+    ├─ state_ → State::draining        （进入排空状态）
+    ├─ 返回 Action::send_close         （通知外层发送 CLOSE 帧给客户端）
+    │
+    └─ tick() 继续被调用
+            │
+            └─ now − entered_ ≥ 2000ms 时
+                    ├─ state_ → State::closed
+                    ├─ session_.fill(0)  （清零会话 ID）
+                    └─ 返回 Action::release_resources （释放 worker 资源）
+不是瞬时硬断，有 2 秒的排空窗口 ，让对端收到 CLOSE 消息做清理

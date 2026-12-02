@@ -1,0 +1,65 @@
+#+title: Pe
+* SizeOfCode from Optional Header
+It stores the total size of all code sections, in bytes—usually the .text section
+
+.text SizeOfRawData equals to SizeOfCode ?
+Usually yes—when .text is the only code section. It is not a universal equality
+
+SizeOfCode = sum of SizeOfRawData for all sections marked IMAGE_SCN_CNT_CODE
+
+One code section:
+.text   SizeOfRawData = 0x3400
+        SizeOfCode   = 0x3400
+
+Two code sections:
+.text   SizeOfRawData = 0x3400
+.code2  SizeOfRawData = 0x0200
+        SizeOfCode   = 0x3600
+
+.text.VirtualSize can differ from .text.SizeOfRawData: the latter includes file-alignment padding.
+
+* AddressOfEntryPoint is the RVA of the code where execution begins when Windows starts the EXE.
+
+It is relative to the loaded image base:
+Entry-point VA = actual loaded image base + AddressOfEntryPoint
+
+Windows loader
+    → CRT startup       ← AddressOfEntryPoint
+        → initialization
+        → main()
+        → runtime cleanup and process exit
+* firstthunk
+  OriginalFirstThunk         0x00003BE8  Import name table RVA (INT)
+  TimeDateStamp              0x00000000  Binding timestamp; zero means unbound
+  ForwarderChain             0x00000000  Legacy binding forwarder chain
+  Name                       0x00003D26  DLL name RVA
+  FirstThunk                 0x000030D0  Import address table RVA (IAT),加载后被 loader 覆盖成真实函数地址
+
+  IAT RVA 0x000030D0  lookup=0x0000000000003D20  hint=0  Add
+
+    OriginalFirstThunk = 0x3BE8
+        ↓
+读取 RVA 0x3BE8 处的 8 字节（INT 第 0 项）  (x64 / PE32+ 文件，所以 INT 和 IAT 的每个表项都是 8 字节)
+        ↓
+读出值 0x0000000000003D20
+        ↓
+以 lookup=0x0000000000003D20 显示
+
+RVA 0x3D20：读 2 字节 → hint=0
+RVA 0x3D22：读字符串 → Add
+0x00003D26 : 刚好DLL name RVA紧挨着Add
+  `Hint` 占 2 字节，`"Add\0"占 4 字节，所以名称记录从0x3D20` 到 0x3D25，紧接着 0x3D26 就是 DLL 名字符串
+
+IAT 槽位 RVA = FirstThunk + 表项索引 × 8
+             = 0x30D0 + 0 × 8
+             = 0x30D0
+** 装载时发生什么？
+1. 装载器根据 Name 找到 DLL 名 SampleMath.dll。
+2. 根据 INT 中的 0x3D20 读出函数名 Add。
+3. 查 SampleMath.dll 的导出表，取得 Add 的函数 RVA。
+4. 算出 Add 的实际地址，写入 EXE 的 IAT 槽位。
+写入位置 = EXE 实际基址 + 0x30D0
+
+写入的值 = DLL 实际基址 + Add 的函数 RVA
+左边是 EXE 中一个槽位的地址，右边是 DLL 中函数的地址。 执行到调用点时，程序从这个槽位取出目标地址，再进入 Add。
+** Hint是 DLL“导出名称指针表”中的提示索引，从 0 开始
